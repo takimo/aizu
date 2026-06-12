@@ -8,7 +8,10 @@ use clap::Parser;
 use minijinja::{Environment, context};
 
 #[derive(Parser)]
-#[command(name = "kouetsu", about = "マークダウンをHTMLで表示してコメントを付けるツール")]
+#[command(
+    name = "kouetsu",
+    about = "マークダウンをHTMLで表示してコメントを付けるツール"
+)]
 struct Cli {
     /// 対象のマークダウンファイル
     file: PathBuf,

@@ -2,18 +2,15 @@ use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, T
 
 pub fn render_with_line_numbers(markdown: &str) -> String {
     let options = Options::all();
-    let events: Vec<(Event, std::ops::Range<usize>)> =
-        Parser::new_ext(markdown, options).into_offset_iter().collect();
+    let events: Vec<(Event, std::ops::Range<usize>)> = Parser::new_ext(markdown, options)
+        .into_offset_iter()
+        .collect();
 
     let mut html = String::new();
     let mut in_mermaid = false;
 
     for (event, range) in &events {
-        let line = markdown[..range.start]
-            .chars()
-            .filter(|&c| c == '\n')
-            .count() as u32
-            + 1;
+        let line = line_number_at(markdown, range.start);
 
         match event {
             Event::Start(tag) => match tag {
@@ -28,10 +25,7 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                     html.push_str(&format!(r#"<blockquote data-line="{line}">"#));
                 }
                 Tag::CodeBlock(kind) => {
-                    let lang = match kind {
-                        CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
-                        CodeBlockKind::Indented => "",
-                    };
+                    let lang = code_block_lang(kind);
                     if lang == "mermaid" {
                         in_mermaid = true;
                         html.push_str(&format!(r#"<pre class="mermaid" data-line="{line}">"#));
@@ -61,14 +55,18 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                 Tag::Emphasis => html.push_str("<em>"),
                 Tag::Strong => html.push_str("<strong>"),
                 Tag::Strikethrough => html.push_str("<del>"),
-                Tag::Link { dest_url, title, .. } => {
+                Tag::Link {
+                    dest_url, title, ..
+                } => {
                     html.push_str(&format!(
                         r#"<a href="{}" title="{}">"#,
                         escape_html(dest_url),
                         escape_html(title)
                     ));
                 }
-                Tag::Image { dest_url, title, .. } => {
+                Tag::Image {
+                    dest_url, title, ..
+                } => {
                     html.push_str(&format!(
                         r#"<img src="{}" alt="{}">"#,
                         escape_html(dest_url),
@@ -134,7 +132,20 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
     html
 }
 
-fn heading_tag(level: HeadingLevel) -> &'static str {
+/// マークダウンソース中のバイトオフセットから1始まりの行番号を返す
+pub(crate) fn line_number_at(source: &str, offset: usize) -> u32 {
+    source[..offset].chars().filter(|&c| c == '\n').count() as u32 + 1
+}
+
+/// コードブロックの言語識別子を返す（Mermaidや言語ハイライト用）
+pub(crate) fn code_block_lang<'a>(kind: &'a CodeBlockKind) -> &'a str {
+    match kind {
+        CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
+        CodeBlockKind::Indented => "",
+    }
+}
+
+pub(crate) fn heading_tag(level: HeadingLevel) -> &'static str {
     match level {
         HeadingLevel::H1 => "h1",
         HeadingLevel::H2 => "h2",
@@ -145,9 +156,152 @@ fn heading_tag(level: HeadingLevel) -> &'static str {
     }
 }
 
-fn escape_html(s: &str) -> String {
+pub(crate) fn escape_html(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pulldown_cmark::CowStr;
+
+    // --- escape_html ---
+
+    #[test]
+    fn escape_html_ampersand() {
+        assert_eq!(escape_html("a & b"), "a &amp; b");
+    }
+
+    #[test]
+    fn escape_html_angle_brackets() {
+        assert_eq!(escape_html("<div>"), "&lt;div&gt;");
+    }
+
+    #[test]
+    fn escape_html_quote() {
+        assert_eq!(escape_html(r#"say "hi""#), "say &quot;hi&quot;");
+    }
+
+    #[test]
+    fn escape_html_no_special_chars() {
+        assert_eq!(escape_html("hello world"), "hello world");
+    }
+
+    // --- line_number_at ---
+
+    #[test]
+    fn line_number_at_first_line() {
+        let src = "hello\nworld";
+        assert_eq!(line_number_at(src, 0), 1);
+    }
+
+    #[test]
+    fn line_number_at_second_line() {
+        let src = "hello\nworld";
+        assert_eq!(line_number_at(src, 6), 2);
+    }
+
+    #[test]
+    fn line_number_at_empty_source() {
+        assert_eq!(line_number_at("", 0), 1);
+    }
+
+    // --- code_block_lang ---
+
+    #[test]
+    fn code_block_lang_fenced_rust() {
+        let kind = CodeBlockKind::Fenced(CowStr::from("rust"));
+        assert_eq!(code_block_lang(&kind), "rust");
+    }
+
+    #[test]
+    fn code_block_lang_fenced_mermaid() {
+        let kind = CodeBlockKind::Fenced(CowStr::from("mermaid"));
+        assert_eq!(code_block_lang(&kind), "mermaid");
+    }
+
+    #[test]
+    fn code_block_lang_fenced_with_options() {
+        // ```rust linenums="1" のような付加情報は無視して言語名だけ返す
+        let kind = CodeBlockKind::Fenced(CowStr::from("rust linenums=\"1\""));
+        assert_eq!(code_block_lang(&kind), "rust");
+    }
+
+    #[test]
+    fn code_block_lang_fenced_empty() {
+        let kind = CodeBlockKind::Fenced(CowStr::from(""));
+        assert_eq!(code_block_lang(&kind), "");
+    }
+
+    #[test]
+    fn code_block_lang_indented() {
+        let kind = CodeBlockKind::Indented;
+        assert_eq!(code_block_lang(&kind), "");
+    }
+
+    // --- heading_tag ---
+
+    #[test]
+    fn heading_tag_all_levels() {
+        assert_eq!(heading_tag(HeadingLevel::H1), "h1");
+        assert_eq!(heading_tag(HeadingLevel::H2), "h2");
+        assert_eq!(heading_tag(HeadingLevel::H3), "h3");
+        assert_eq!(heading_tag(HeadingLevel::H4), "h4");
+        assert_eq!(heading_tag(HeadingLevel::H5), "h5");
+        assert_eq!(heading_tag(HeadingLevel::H6), "h6");
+    }
+
+    // --- render_with_line_numbers（統合） ---
+
+    #[test]
+    fn render_heading_has_data_line() {
+        let html = render_with_line_numbers("# Title");
+        assert!(html.contains(r#"data-line="1""#));
+        assert!(html.contains("<h1"));
+    }
+
+    #[test]
+    fn render_paragraph_line_number() {
+        let html = render_with_line_numbers("first\n\nsecond");
+        assert!(html.contains(r#"<p data-line="1""#));
+        assert!(html.contains(r#"<p data-line="3""#));
+    }
+
+    #[test]
+    fn render_codeblock_language_class() {
+        let html = render_with_line_numbers("```rust\nfn main() {}\n```");
+        assert!(html.contains(r#"class="language-rust""#));
+    }
+
+    #[test]
+    fn render_mermaid_block() {
+        let html = render_with_line_numbers("```mermaid\ngraph TD\n```");
+        assert!(html.contains(r#"class="mermaid""#));
+        // mermaidブロック内はエスケープせずそのまま出力される
+        assert!(html.contains("graph TD"));
+    }
+
+    #[test]
+    fn render_task_list_checked() {
+        let html = render_with_line_numbers("- [x] done");
+        assert!(html.contains(r#"type="checkbox" disabled checked"#));
+    }
+
+    #[test]
+    fn render_task_list_unchecked() {
+        let html = render_with_line_numbers("- [ ] todo");
+        assert!(html.contains(r#"type="checkbox" disabled"#));
+        assert!(!html.contains("checked>"));
+    }
+
+    #[test]
+    fn render_html_escaping_in_paragraph() {
+        let html = render_with_line_numbers("a < b & c > d");
+        assert!(html.contains("&lt;"));
+        assert!(html.contains("&amp;"));
+        assert!(html.contains("&gt;"));
+    }
 }

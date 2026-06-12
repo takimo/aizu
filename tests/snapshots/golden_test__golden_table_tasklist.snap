@@ -1,0 +1,6 @@
+---
+source: tests/golden_test.rs
+assertion_line: 28
+expression: html
+---
+<h2 data-line="1">Table</h2><table data-line="3"><thead><tr><td>Name</td><td>Value</td></tr></thead><tbody><tr><td>foo</td><td>1</td></tr><tr><td>bar</td><td>2</td></tr></tbody></table><h2 data-line="8">Task List</h2><ul data-line="10"><li data-line="10"><input type="checkbox" disabled checked> done</li><li data-line="11"><input type="checkbox" disabled> todo</li><li data-line="12"><input type="checkbox" disabled checked> also done</li></ul>

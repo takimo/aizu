@@ -1,0 +1,11 @@
+---
+source: tests/golden_test.rs
+assertion_line: 14
+expression: html
+---
+<h2 data-line="1">Code Blocks</h2><pre data-line="3"><code class="language-rust">fn main() {
+    println!(&quot;hello&quot;);
+}
+</code></pre><pre data-line="9"><code class="language-typescript">const greet = (name: string): string =&gt; `Hello, ${name}!`;
+</code></pre><pre data-line="13"><code>plain block without language
+</code></pre>
