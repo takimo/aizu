@@ -39,6 +39,10 @@ fn main() -> Result<()> {
     let file_path_str = file_path.to_string_lossy();
 
     let template_src = include_str!("../templates/kouetsu.html");
+    let hljs_js = include_str!("../vendor/highlight.min.js");
+    let hljs_css = include_str!("../vendor/highlight-github.min.css");
+    let mermaid_js = include_str!("../vendor/mermaid.min.js");
+
     let mut env = Environment::new();
     env.add_template("kouetsu", template_src)?;
     let tmpl = env.get_template("kouetsu")?;
@@ -46,6 +50,9 @@ fn main() -> Result<()> {
         file_name => file_name,
         file_path => file_path_str,
         rendered_html => rendered_html,
+        hljs_js => hljs_js,
+        hljs_css => hljs_css,
+        mermaid_js => mermaid_js,
     })?;
 
     let output_path = resolve_output_path(&cli.output, file_name)?;

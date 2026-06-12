@@ -330,6 +330,10 @@ body {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+{{ hljs_css | safe }}
+.hljs { background: transparent; padding: 0; }
+pre.mermaid { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px; padding: 16px; text-align: center; overflow: visible; }
+pre.mermaid svg { max-width: 100%; height: auto; }
 </style>
 </head>
 <body>
@@ -372,6 +376,8 @@ body {
   </div>
 </div>
 
+<script>{{ hljs_js | safe }}</script>
+<script>{{ mermaid_js | safe }}</script>
 <script>
 const FILE_PATH = {{ file_path | tojson }};
 
@@ -654,6 +660,15 @@ function escHtml(s) {
 
 // 初期表示
 renderComments();
+
+// シンタックスハイライト
+document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
+  hljs.highlightElement(el);
+});
+
+// Mermaid
+mermaid.initialize({ startOnLoad: false, theme: 'default' });
+mermaid.run({ nodes: document.querySelectorAll('pre.mermaid') });
 </script>
 </body>
 </html>

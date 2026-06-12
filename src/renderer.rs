@@ -1,4 +1,4 @@
-use pulldown_cmark::{Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 pub fn render_with_line_numbers(markdown: &str) -> String {
     let options = Options::all();
@@ -6,6 +6,7 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
         Parser::new_ext(markdown, options).into_offset_iter().collect();
 
     let mut html = String::new();
+    let mut in_mermaid = false;
 
     for (event, range) in &events {
         let line = markdown[..range.start]
@@ -26,8 +27,21 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                 Tag::BlockQuote(_) => {
                     html.push_str(&format!(r#"<blockquote data-line="{line}">"#));
                 }
-                Tag::CodeBlock(_) => {
-                    html.push_str(&format!(r#"<pre data-line="{line}"><code>"#));
+                Tag::CodeBlock(kind) => {
+                    let lang = match kind {
+                        CodeBlockKind::Fenced(info) => info.split_whitespace().next().unwrap_or(""),
+                        CodeBlockKind::Indented => "",
+                    };
+                    if lang == "mermaid" {
+                        in_mermaid = true;
+                        html.push_str(&format!(r#"<pre class="mermaid" data-line="{line}">"#));
+                    } else if lang.is_empty() {
+                        html.push_str(&format!(r#"<pre data-line="{line}"><code>"#));
+                    } else {
+                        html.push_str(&format!(
+                            r#"<pre data-line="{line}"><code class="language-{lang}">"#
+                        ));
+                    }
                 }
                 Tag::List(Some(start)) => {
                     html.push_str(&format!(r#"<ol start="{start}" data-line="{line}">"#));
@@ -69,7 +83,14 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                 }
                 TagEnd::Paragraph => html.push_str("</p>"),
                 TagEnd::BlockQuote(_) => html.push_str("</blockquote>"),
-                TagEnd::CodeBlock => html.push_str("</code></pre>"),
+                TagEnd::CodeBlock => {
+                    if in_mermaid {
+                        html.push_str("</pre>");
+                        in_mermaid = false;
+                    } else {
+                        html.push_str("</code></pre>");
+                    }
+                }
                 TagEnd::List(true) => html.push_str("</ol>"),
                 TagEnd::List(false) => html.push_str("</ul>"),
                 TagEnd::Item => html.push_str("</li>"),
@@ -85,7 +106,18 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                 _ => {}
             },
             Event::Text(text) => {
-                html.push_str(&escape_html(text));
+                if in_mermaid {
+                    html.push_str(text);
+                } else {
+                    html.push_str(&escape_html(text));
+                }
+            }
+            Event::TaskListMarker(checked) => {
+                if *checked {
+                    html.push_str(r#"<input type="checkbox" disabled checked> "#);
+                } else {
+                    html.push_str(r#"<input type="checkbox" disabled> "#);
+                }
             }
             Event::Code(text) => {
                 html.push_str(&format!("<code>{}</code>", escape_html(text)));
