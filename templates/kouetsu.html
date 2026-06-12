@@ -58,8 +58,6 @@ body {
 }
 
 #markdown-body {
-  max-width: 720px;
-  margin: 0 auto;
 }
 
 /* マークダウンスタイル */
@@ -332,8 +330,34 @@ body {
 }
 {{ hljs_css | safe }}
 .hljs { background: transparent; padding: 0; }
-pre.mermaid { background: #fff; border: 1px solid #e0e0e0; border-radius: 6px; padding: 16px; text-align: center; overflow: visible; }
-pre.mermaid svg { max-width: 100%; height: auto; }
+.mermaid-wrapper { position: relative; margin: 0.8em 0; }
+.mermaid-wrapper pre.mermaid { margin: 0; background: #fff; border: 1px solid #e0e0e0; border-radius: 6px; padding: 24px 16px 16px; text-align: center; overflow: visible; }
+.mermaid-wrapper pre.mermaid svg { max-width: 100%; height: auto; }
+.mermaid-wrapper .mermaid-code-view {
+  display: none;
+  background: #f6f8fa;
+  border: 1px solid #e0e0e0;
+  border-radius: 6px;
+  padding: 24px 16px 14px;
+  font-family: "SF Mono", "Fira Code", Menlo, monospace;
+  font-size: 0.88em;
+  white-space: pre;
+  overflow-x: auto;
+}
+.mermaid-toggle {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  background: #fff;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  padding: 2px 10px;
+  font-size: 11px;
+  cursor: pointer;
+  z-index: 1;
+  color: #555;
+}
+.mermaid-toggle:hover { background: #f5f5f5; }
 </style>
 </head>
 <body>
@@ -445,35 +469,51 @@ const popupMeta = document.getElementById('popup-meta');
 const popupTextarea = document.getElementById('popup-textarea');
 
 addCommentBtn.addEventListener('click', () => {
-  const sel = window.getSelection();
-  if (!sel || sel.isCollapsed) return;
+  // mermaidクリック由来の場合はpendingRangeが既にセット済み
+  if (!pendingRange) {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) return;
+    const lines = getSelectionLines();
+    if (!lines || !lines.lineStart) return;
 
-  const lines = getSelectionLines();
-  if (!lines || !lines.lineStart) return;
+    pendingRange = {
+      range: lines.range.cloneRange(),
+      lineStart: lines.lineStart,
+      lineEnd: lines.lineEnd && lines.lineEnd !== lines.lineStart ? lines.lineEnd : null,
+      quote: sel.toString().trim().slice(0, 120),
+    };
+    sel.removeAllRanges();
+  }
 
-  pendingRange = {
-    range: lines.range.cloneRange(),
-    lineStart: lines.lineStart,
-    lineEnd: lines.lineEnd && lines.lineEnd !== lines.lineStart ? lines.lineEnd : null,
-    quote: sel.toString().trim().slice(0, 120),
-  };
+  openCommentPopup();
+});
 
-  const lineLabel = pendingRange.lineEnd
+function openCommentPopup() {
+  const ll = pendingRange.lineEnd
     ? `Line ${pendingRange.lineStart}–${pendingRange.lineEnd}`
     : `Line ${pendingRange.lineStart}`;
-
-  popupMeta.textContent = `${lineLabel}  "${pendingRange.quote.slice(0, 40)}${pendingRange.quote.length > 40 ? '…' : ''}"`;
+  popupMeta.textContent = `${ll}  "${pendingRange.quote.slice(0, 40)}${pendingRange.quote.length > 40 ? '…' : ''}"`;
   popupTextarea.value = '';
 
-  const rect = lines.range.getBoundingClientRect();
+  let left, top;
+  if (pendingRange.range) {
+    const rect = pendingRange.range.getBoundingClientRect();
+    left = Math.min(rect.left + window.scrollX, window.innerWidth - 340);
+    top  = rect.bottom + window.scrollY + 6;
+  } else if (pendingRange.anchorRect) {
+    left = Math.min(pendingRange.anchorRect.left + window.scrollX, window.innerWidth - 340);
+    top  = pendingRange.anchorRect.bottom + window.scrollY + 6;
+  } else {
+    left = window.scrollX + 20;
+    top  = window.scrollY + 20;
+  }
   popup.style.display = 'block';
-  popup.style.left = Math.min(rect.left + window.scrollX, window.innerWidth - 340) + 'px';
-  popup.style.top = (rect.bottom + window.scrollY + 6) + 'px';
+  popup.style.left = left + 'px';
+  popup.style.top  = top + 'px';
 
   floatingBtn.style.display = 'none';
-  sel.removeAllRanges();
   setTimeout(() => popupTextarea.focus(), 10);
-});
+}
 
 document.getElementById('popup-cancel').addEventListener('click', closePopup);
 
@@ -488,18 +528,20 @@ function saveComment() {
   const text = popupTextarea.value.trim();
   if (!text || !pendingRange) { closePopup(); return; }
 
-  // ハイライト挿入
+  // ハイライト挿入（mermaidクリック由来でrangeがない場合はスキップ）
   let highlightEl = null;
-  try {
-    const mark = document.createElement('mark');
-    mark.className = 'comment-highlight';
-    const id = nextId;
-    mark.dataset.commentId = id;
-    pendingRange.range.surroundContents(mark);
-    mark.addEventListener('click', () => scrollToComment(id));
-    highlightEl = mark;
-  } catch (e) {
-    // 複数ブロックをまたぐ選択は surroundContents が失敗する場合がある
+  if (pendingRange.range) {
+    try {
+      const mark = document.createElement('mark');
+      mark.className = 'comment-highlight';
+      const id = nextId;
+      mark.dataset.commentId = id;
+      pendingRange.range.surroundContents(mark);
+      mark.addEventListener('click', () => scrollToComment(id));
+      highlightEl = mark;
+    } catch (e) {
+      // 複数ブロックをまたぐ選択は surroundContents が失敗する場合がある
+    }
   }
 
   const comment = {
@@ -666,9 +708,72 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
   hljs.highlightElement(el);
 });
 
-// Mermaid
-mermaid.initialize({ startOnLoad: false, theme: 'default' });
-mermaid.run({ nodes: document.querySelectorAll('pre.mermaid') });
+// Mermaid: コードを事前に保存してからSVGに変換し、切り替えボタンを設置
+(async () => {
+  const blocks = Array.from(document.querySelectorAll('pre.mermaid'));
+  if (!blocks.length) return;
+
+  // SVG変換前にコードテキストを保存
+  const codes = blocks.map(pre => pre.textContent.trim());
+
+  mermaid.initialize({ startOnLoad: false, theme: 'default' });
+  await mermaid.run({ nodes: blocks });
+
+  blocks.forEach((pre, i) => {
+    const code = codes[i];
+    const lineStart = parseInt(pre.dataset.line, 10) || 1;
+    const lineCount = code.split('\n').length;
+    const lineEnd = lineCount > 1 ? lineStart + lineCount - 1 : null;
+
+    // ラッパーで囲む
+    const wrapper = document.createElement('div');
+    wrapper.className = 'mermaid-wrapper';
+    pre.parentNode.insertBefore(wrapper, pre);
+    wrapper.appendChild(pre);
+
+    // コードビュー：各行をdata-line付きspanで囲む（通常のテキスト選択コメントが動く）
+    const codeView = document.createElement('div');
+    codeView.className = 'mermaid-code-view';
+    codeView.innerHTML = code.split('\n')
+      .map((line, j) => `<span data-line="${lineStart + j}">${escHtml(line)}</span>`)
+      .join('\n');
+    wrapper.appendChild(codeView);
+
+    // トグルボタン
+    const btn = document.createElement('button');
+    btn.className = 'mermaid-toggle';
+    btn.textContent = 'コードを見る';
+    wrapper.appendChild(btn);
+
+    let showingCode = false;
+    btn.addEventListener('click', () => {
+      showingCode = !showingCode;
+      pre.style.display = showingCode ? 'none' : 'block';
+      codeView.style.display = showingCode ? 'block' : 'none';
+      btn.textContent = showingCode ? 'プレビューを見る' : 'コードを見る';
+      floatingBtn.style.display = 'none';
+      pendingRange = null;
+    });
+
+    // SVGプレビュー時のクリック → ブロック全体の行範囲でコメント追加
+    pre.addEventListener('click', () => {
+      if (document.getElementById('comment-popup').style.display === 'block') return;
+
+      const rect = pre.getBoundingClientRect();
+      pendingRange = {
+        range: null,
+        lineStart,
+        lineEnd,
+        quote: '(Mermaidダイアグラム全体)',
+        anchorRect: { left: rect.left, bottom: rect.bottom },
+      };
+
+      floatingBtn.style.display = 'block';
+      floatingBtn.style.left = Math.min(rect.left + window.scrollX, window.innerWidth - 160) + 'px';
+      floatingBtn.style.top = (rect.bottom + window.scrollY + 6) + 'px';
+    });
+  });
+})();
 </script>
 </body>
 </html>
