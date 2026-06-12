@@ -2,6 +2,11 @@
 name = "kouetsu"
 version = "0.1.0"
 edition = "2024"
+description = "Markdown review tool — annotate text selections and copy a structured prompt for AI agents"
+repository = "https://github.com/takimo/kouetsu"
+license = "MIT"
+keywords = ["markdown", "review", "cli", "ai"]
+categories = ["command-line-utilities", "text-processing"]
 
 [dependencies]
 anyhow = "1.0.102"
