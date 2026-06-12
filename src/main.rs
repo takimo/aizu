@@ -19,6 +19,10 @@ struct Cli {
     /// 出力先（省略時は /tmp に出力）
     #[arg(short, long)]
     output: Option<PathBuf>,
+
+    /// ブラウザを自動で開かない
+    #[arg(long)]
+    no_open: bool,
 }
 
 fn main() -> Result<()> {
@@ -64,7 +68,9 @@ fn main() -> Result<()> {
 
     eprintln!("生成しました: {}", output_path.display());
 
-    open_in_browser(&output_path)?;
+    if !cli.no_open {
+        open_in_browser(&output_path)?;
+    }
 
     Ok(())
 }

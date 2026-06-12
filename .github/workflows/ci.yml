@@ -40,3 +40,59 @@ jobs:
 
       - name: Run tests
         run: cargo test
+
+  visual:
+    name: Visual Screenshots
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Build kouetsu
+        run: cargo build --release
+
+      - name: Generate HTML fixtures
+        run: |
+          mkdir -p visual-out
+          for f in tests/fixtures/*.md; do
+            name=$(basename "$f" .md)
+            ./target/release/kouetsu "$f" --no-open -o "visual-out/${name}.html"
+          done
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Playwright
+        working-directory: visual
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Take screenshots
+        working-directory: visual
+        run: |
+          mkdir -p screenshots
+          npx playwright test
+
+      - name: Upload screenshots
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-screenshots-${{ github.sha }}
+          path: visual/screenshots/
+          retention-days: 30
