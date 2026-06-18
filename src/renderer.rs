@@ -58,11 +58,21 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                 Tag::Link {
                     dest_url, title, ..
                 } => {
-                    html.push_str(&format!(
-                        r#"<a href="{}" title="{}">"#,
-                        escape_html(dest_url),
-                        escape_html(title)
-                    ));
+                    let is_external = dest_url.starts_with("http://")
+                        || dest_url.starts_with("https://");
+                    if is_external {
+                        html.push_str(&format!(
+                            r#"<a href="{}" title="{}" target="_blank" rel="noopener noreferrer">"#,
+                            escape_html(dest_url),
+                            escape_html(title)
+                        ));
+                    } else {
+                        html.push_str(&format!(
+                            r#"<a href="{}" title="{}">"#,
+                            escape_html(dest_url),
+                            escape_html(title)
+                        ));
+                    }
                 }
                 Tag::Image {
                     dest_url, title, ..

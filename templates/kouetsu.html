@@ -700,6 +700,38 @@ function escHtml(s) {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+// 裸のURL（https?://...）をaタグに変換
+function autolinkBareUrls(root) {
+  const URL_RE = /\bhttps?:\/\/[^\s<>"')\]]+/g;
+  const walk = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) {
+      const text = node.textContent;
+      if (!URL_RE.test(text)) { URL_RE.lastIndex = 0; return; }
+      URL_RE.lastIndex = 0;
+      const frag = document.createDocumentFragment();
+      let last = 0, m;
+      while ((m = URL_RE.exec(text)) !== null) {
+        if (m.index > last) frag.appendChild(document.createTextNode(text.slice(last, m.index)));
+        const a = document.createElement('a');
+        a.href = m[0];
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = m[0];
+        frag.appendChild(a);
+        last = m.index + m[0].length;
+      }
+      if (last < text.length) frag.appendChild(document.createTextNode(text.slice(last)));
+      node.parentNode.replaceChild(frag, node);
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      const tag = node.tagName;
+      if (tag === 'A' || tag === 'CODE' || tag === 'PRE') return;
+      Array.from(node.childNodes).forEach(walk);
+    }
+  };
+  Array.from(root.childNodes).forEach(walk);
+}
+autolinkBareUrls(document.getElementById('markdown-body'));
+
 // 初期表示
 renderComments();
 
