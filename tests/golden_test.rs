@@ -1,4 +1,4 @@
-use kouetsu::renderer::render_with_line_numbers;
+use aizu::renderer::render_with_line_numbers;
 
 #[test]
 fn golden_basic() {

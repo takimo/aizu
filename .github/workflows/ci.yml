@@ -61,7 +61,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-cargo-
 
-      - name: Build kouetsu
+      - name: Build aizu
         run: cargo build --release
 
       - name: Generate HTML fixtures
@@ -69,7 +69,7 @@ jobs:
           mkdir -p visual-out
           for f in tests/fixtures/*.md; do
             name=$(basename "$f" .md)
-            ./target/release/kouetsu "$f" --no-open -o "visual-out/${name}.html"
+            ./target/release/aizu "$f" --no-open -o "visual-out/${name}.html"
           done
 
       - name: Setup Node.js
