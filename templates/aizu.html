@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>aizu — {{ file_name }}</title>
+<title>aizu — {{ file_name | e }}</title>
 <style>
 *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
@@ -364,7 +364,7 @@ body {
 
 <div id="header">
   <h1>aizu</h1>
-  <span class="file-path">{{ file_path }}</span>
+  <span class="file-path">{{ file_path | e }}</span>
 </div>
 
 <div id="main">

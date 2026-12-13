@@ -1,10 +1,9 @@
 ---
 source: tests/golden_test.rs
-assertion_line: 21
 expression: html
 ---
 <h2 data-line="1">Mermaid Diagram</h2><pre class="mermaid" data-line="3">flowchart TD
-    A[Start] --> B{Branch}
-    B -->|Yes| C[Done]
-    B -->|No| D[Retry]
+    A[Start] --&gt; B{Branch}
+    B --&gt;|Yes| C[Done]
+    B --&gt;|No| D[Retry]
 </pre>
