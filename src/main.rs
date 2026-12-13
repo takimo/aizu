@@ -1,11 +1,15 @@
-mod renderer;
+use std::ffi::OsStr;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::thread;
+use std::time::Duration;
 
-use std::path::PathBuf;
-use std::process::Command;
-
+use aizu::page::{self, Choice, WaitPage};
+use aizu::wait::{self, Outcome, Server, Status};
 use anyhow::{Context, Result};
-use clap::Parser;
-use minijinja::{Environment, context};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
 
 #[derive(Parser)]
 #[command(
@@ -23,10 +27,34 @@ struct Cli {
     /// ブラウザを自動で開かない
     #[arg(long)]
     no_open: bool,
+
+    /// ブラウザで回答されるまで待ち、結果を標準出力に出す
+    #[arg(long, conflicts_with = "output")]
+    wait: bool,
+
+    /// 回答の選択肢（複数指定可。省略時は「承認する」「修正を依頼する」）
+    #[arg(long = "choice", value_name = "ID=ラベル", requires = "wait", value_parser = wait::parse_choice)]
+    choices: Vec<Choice>,
+
+    /// 結果を1行のJSONで出す
+    #[arg(long, requires = "wait")]
+    json: bool,
+
+    /// 待つ時間の上限（例: 90s、30m、2h。省略時は無期限）
+    #[arg(long, value_name = "時間", requires = "wait", value_parser = wait::parse_timeout)]
+    timeout: Option<Duration>,
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
+    if let Some(id) = wait::duplicate_id(&cli.choices) {
+        Cli::command()
+            .error(
+                ErrorKind::ValueValidation,
+                format!("--choice の ID が重複しています: {id}"),
+            )
+            .exit();
+    }
 
     let file_path = cli
         .file
@@ -36,43 +64,85 @@ fn main() -> Result<()> {
     let markdown = std::fs::read_to_string(&file_path)
         .with_context(|| format!("ファイルの読み込みに失敗しました: {}", file_path.display()))?;
 
-    let rendered_html = renderer::render_with_line_numbers(&markdown);
+    if cli.wait {
+        return wait_for_answer(cli, &file_path, &markdown);
+    }
 
-    let file_name = file_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("document.md");
-
-    let file_path_str = file_path.to_string_lossy();
-
-    let template_src = include_str!("../templates/aizu.html");
-    let hljs_js = include_str!("../vendor/highlight.min.js");
-    let hljs_css = include_str!("../vendor/highlight-github.min.css");
-    let mermaid_js = include_str!("../vendor/mermaid.min.js");
-
-    let mut env = Environment::new();
-    env.add_template("aizu", template_src)?;
-    let tmpl = env.get_template("aizu")?;
-    let html = tmpl.render(context! {
-        file_name => file_name,
-        file_path => file_path_str,
-        rendered_html => rendered_html,
-        hljs_js => hljs_js,
-        hljs_css => hljs_css,
-        mermaid_js => mermaid_js,
-    })?;
-
-    let output_path = resolve_output_path(&cli.output, file_name)?;
+    let html = page::build_html(&file_path, &markdown, None)?;
+    let output_path = resolve_output_path(&cli.output, page::file_name(&file_path))?;
     std::fs::write(&output_path, &html)
         .with_context(|| format!("HTMLの書き込みに失敗しました: {}", output_path.display()))?;
 
     eprintln!("生成しました: {}", output_path.display());
 
     if !cli.no_open {
-        open_in_browser(&output_path)?;
+        browser_command(output_path.as_os_str())
+            .spawn()
+            .context("ブラウザを開けませんでした")?;
     }
 
-    Ok(())
+    Ok(ExitCode::SUCCESS)
+}
+
+fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCode> {
+    let choices = if cli.choices.is_empty() {
+        wait::default_choices()
+    } else {
+        cli.choices
+    };
+    let server = Server::bind()?;
+    let html = page::build_html(
+        file_path,
+        markdown,
+        Some(&WaitPage {
+            choices: &choices,
+            nonce: server.nonce(),
+        }),
+    )?;
+
+    let url = server.url();
+    eprintln!("回答を待っています: {url}");
+    if !cli.no_open {
+        open_url(url);
+    }
+
+    let status = server.wait(html, choices.clone(), cli.timeout, |outcome| {
+        print_outcome(outcome, &choices, cli.json)
+    })?;
+    Ok(match status {
+        Status::Answered => ExitCode::SUCCESS,
+        Status::Dismissed => ExitCode::from(3),
+        Status::Timeout => ExitCode::from(4),
+    })
+}
+
+/// 結果を標準出力に出す。stderr と混ざって読まれても最後の行が結果になるよう、
+/// JSON のときは補足を何も出さない
+fn print_outcome(outcome: &Outcome, choices: &[Choice], json: bool) -> Result<()> {
+    let mut stdout = std::io::stdout().lock();
+    if json {
+        writeln!(stdout, "{}", serde_json::to_string(outcome)?)?;
+    } else if let Some(text) = wait::format_text(outcome, choices) {
+        stdout.write_all(text.as_bytes())?;
+    } else {
+        eprintln!("回答はありませんでした");
+    }
+    stdout.flush().context("結果を出力できませんでした")
+}
+
+/// ブラウザを開けなくても、表示済みの URL から回答できるので待ち続ける
+fn open_url(url: String) {
+    thread::spawn(move || {
+        let opened = browser_command(OsStr::new(&url))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !opened {
+            eprintln!("ブラウザを開けませんでした。上の URL を開いてください");
+        }
+    });
 }
 
 fn resolve_output_path(output: &Option<PathBuf>, file_name: &str) -> Result<PathBuf> {
@@ -96,24 +166,23 @@ fn html_name(file_name: &str) -> String {
     format!("aizu_{stem}.html")
 }
 
-fn open_in_browser(path: &PathBuf) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    Command::new("open")
-        .arg(path)
-        .spawn()
-        .context("ブラウザを開けませんでした")?;
+#[cfg(target_os = "macos")]
+fn browser_command(target: &OsStr) -> Command {
+    let mut command = Command::new("open");
+    command.arg(target);
+    command
+}
 
-    #[cfg(target_os = "linux")]
-    Command::new("xdg-open")
-        .arg(path)
-        .spawn()
-        .context("ブラウザを開けませんでした")?;
+#[cfg(target_os = "windows")]
+fn browser_command(target: &OsStr) -> Command {
+    let mut command = Command::new("cmd");
+    command.args([OsStr::new("/C"), OsStr::new("start"), target]);
+    command
+}
 
-    #[cfg(target_os = "windows")]
-    Command::new("cmd")
-        .args(["/C", "start", &path.to_string_lossy()])
-        .spawn()
-        .context("ブラウザを開けませんでした")?;
-
-    Ok(())
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn browser_command(target: &OsStr) -> Command {
+    let mut command = Command::new("xdg-open");
+    command.arg(target);
+    command
 }
