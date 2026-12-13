@@ -2,7 +2,7 @@ import { test } from "@playwright/test";
 import path from "path";
 import fs from "fs";
 
-// CI上で kouetsu --no-open -o で生成された HTML を読み込んでスクリーンショットを撮る
+// CI上で aizu --no-open -o で生成された HTML を読み込んでスクリーンショットを撮る
 const HTML_DIR = path.resolve(__dirname, "../visual-out");
 
 const FIXTURES = ["basic", "codeblock", "mermaid", "table_tasklist"];

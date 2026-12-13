@@ -9,7 +9,7 @@ use minijinja::{Environment, context};
 
 #[derive(Parser)]
 #[command(
-    name = "kouetsu",
+    name = "aizu",
     about = "マークダウンをHTMLで表示してコメントを付けるツール"
 )]
 struct Cli {
@@ -45,14 +45,14 @@ fn main() -> Result<()> {
 
     let file_path_str = file_path.to_string_lossy();
 
-    let template_src = include_str!("../templates/kouetsu.html");
+    let template_src = include_str!("../templates/aizu.html");
     let hljs_js = include_str!("../vendor/highlight.min.js");
     let hljs_css = include_str!("../vendor/highlight-github.min.css");
     let mermaid_js = include_str!("../vendor/mermaid.min.js");
 
     let mut env = Environment::new();
-    env.add_template("kouetsu", template_src)?;
-    let tmpl = env.get_template("kouetsu")?;
+    env.add_template("aizu", template_src)?;
+    let tmpl = env.get_template("aizu")?;
     let html = tmpl.render(context! {
         file_name => file_name,
         file_path => file_path_str,
@@ -93,7 +93,7 @@ fn resolve_output_path(output: &Option<PathBuf>, file_name: &str) -> Result<Path
 
 fn html_name(file_name: &str) -> String {
     let stem = file_name.trim_end_matches(".md");
-    format!("kouetsu_{stem}.html")
+    format!("aizu_{stem}.html")
 }
 
 fn open_in_browser(path: &PathBuf) -> Result<()> {

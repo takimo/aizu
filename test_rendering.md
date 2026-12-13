@@ -89,7 +89,7 @@ ORDER BY order_count DESC;
 ### Shell
 
 ```bash
-kouetsu document.md -o ./output/
+aizu document.md -o ./output/
 ```
 
 ---
@@ -115,7 +115,7 @@ sequenceDiagram
     participant CLI
     participant Browser
 
-    User->>CLI: kouetsu doc.md
+    User->>CLI: aizu doc.md
     CLI->>CLI: マークダウン変換
     CLI->>Browser: HTML生成・起動
     Browser-->>User: レビュー画面表示

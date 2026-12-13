@@ -1,5 +1,5 @@
 {
-  "name": "kouetsu-visual",
+  "name": "aizu-visual",
   "private": true,
   "scripts": {
     "test": "playwright test"

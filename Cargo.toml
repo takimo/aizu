@@ -1,9 +1,9 @@
 [package]
-name = "kouetsu"
+name = "aizu"
 version = "0.1.0"
 edition = "2024"
 description = "Markdown review tool — annotate text selections and copy a structured prompt for AI agents"
-repository = "https://github.com/takimo/kouetsu"
+repository = "https://github.com/takimo/aizu"
 license = "MIT"
 keywords = ["markdown", "review", "cli", "ai"]
 categories = ["command-line-utilities", "text-processing"]
