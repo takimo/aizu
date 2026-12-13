@@ -2,14 +2,23 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, Output, Stdio};
 
 use serde_json::{Value, json};
 
 struct Session {
     child: Child,
+    stderr: BufReader<ChildStderr>,
     host: String,
     path: String,
+}
+
+fn read_url(stderr: &mut impl BufRead) -> (String, String) {
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    let (_, url) = line.trim().split_once("http://").expect(&line);
+    let (host, path) = url.split_once('/').unwrap();
+    (host.to_string(), format!("/{path}"))
 }
 
 fn aizu(args: &[&str]) -> Command {
@@ -26,17 +35,23 @@ impl Session {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut line = String::new();
-        BufReader::new(child.stderr.as_mut().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        let (_, url) = line.trim().split_once("http://").unwrap();
-        let (host, path) = url.split_once('/').unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let (host, path) = read_url(&mut stderr);
         Self {
-            host: host.to_string(),
-            path: format!("/{path}"),
+            host,
+            path,
             child,
+            stderr,
         }
+    }
+
+    /// 続けて表示される LAN 用の URL に切り替え、元の (host, path) を返す
+    fn switch_to_lan(&mut self) -> (String, String) {
+        let (host, path) = read_url(&mut self.stderr);
+        (
+            std::mem::replace(&mut self.host, host),
+            std::mem::replace(&mut self.path, path),
+        )
     }
 
     fn raw(&self, request: &str) -> String {
@@ -260,6 +275,62 @@ fn unwritable_stdout_is_not_reported_as_success() {
 }
 
 #[test]
+fn lan_answer_is_accepted() {
+    let mut s = Session::start(&["--json", "--lan"]);
+    let (local_host, local_path) = s.switch_to_lan();
+    assert!(!s.host.starts_with("127."));
+    // 手元用と LAN 用のトークンは互いに使えない
+    assert_status(&s.get(&s.host, &local_path), 404);
+    assert_ne!(local_host, s.host);
+    assert_status(&s.get(&s.host, &s.path), 200);
+    assert_status(
+        &s.answer(&json!({"kind": "answer", "action": "approve"})),
+        200,
+    );
+    assert_eq!(json_line(&s.finish())["action"], "approve");
+}
+
+#[test]
+fn lan_closes_after_wrong_tokens_but_local_keeps_waiting() {
+    let mut s = Session::start(&["--json", "--lan"]);
+    let (local_host, local_path) = s.switch_to_lan();
+    // トークンの形をしていないものは数えない
+    for _ in 0..10 {
+        assert_status(&s.get(&s.host, "/favicon.ico"), 404);
+    }
+    assert_status(&s.get(&s.host, &s.path), 200);
+    for i in 0..5 {
+        assert_status(&s.get(&s.host, &format!("/{i:032x}")), 404);
+    }
+    let mut lines = String::new();
+    while !lines.contains("LAN からの受け付けを終了しました") {
+        assert_ne!(s.stderr.read_line(&mut lines).unwrap(), 0, "{lines}");
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(TcpStream::connect(&s.host).is_err());
+
+    (s.host, s.path) = (local_host, local_path);
+    assert_status(
+        &s.answer(&json!({"kind": "answer", "action": "approve"})),
+        200,
+    );
+    assert_eq!(s.finish().status.code(), Some(0));
+}
+
+#[test]
+fn local_endpoint_does_not_count_wrong_tokens() {
+    let s = Session::start(&["--json"]);
+    for i in 0..20 {
+        assert_status(&s.get(&s.host, &format!("/{i:032x}")), 404);
+    }
+    assert_status(
+        &s.answer(&json!({"kind": "answer", "action": "approve"})),
+        200,
+    );
+    s.finish();
+}
+
+#[test]
 fn invalid_arguments_exit_with_2() {
     for args in [
         &["--json"][..],
@@ -269,6 +340,9 @@ fn invalid_arguments_exit_with_2() {
         &["--wait", "--choice", "実装を進める"],
         &["--wait", "--choice", "a=x", "--choice", "a=y"],
         &["--wait", "--timeout", "30"],
+        &["--lan"],
+        &["--wait", "--lan=8.8.8.8"],
+        &["--wait", "--lan=0.0.0.0"],
     ] {
         let output = aizu(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");

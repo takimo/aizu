@@ -2,7 +2,8 @@
 
 use std::collections::HashSet;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,6 +17,12 @@ const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 1024 * 1024;
 /// 1リクエストの読み取りと、応答の書き込みにかけてよい時間
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// 受け口ごとに同時に処理する接続の上限
+const MAX_CONNECTIONS: usize = 64;
+/// LAN 側で、トークンをこの回数まちがえられたら LAN の受け口を閉じる
+const MAX_WRONG_TOKENS: usize = 5;
+/// `--lan` で `--timeout` を省略したときの上限
+pub const LAN_DEFAULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 /// 選択したテキストへのコメント
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -78,9 +85,68 @@ struct Accepted {
     responded: mpsc::Receiver<()>,
 }
 
-struct Shared {
+/// 待ち受け口。手元用と LAN 用でポートもトークンも分け、一方が漏れても他方に響かないようにする
+struct Endpoint {
     host: String,
     token: String,
+    lan: Option<LanGuard>,
+    closed: AtomicBool,
+    connections: AtomicUsize,
+}
+
+impl Endpoint {
+    fn bind(ip: Ipv4Addr, lan: Option<LanGuard>) -> Result<(TcpListener, Self)> {
+        let listener = TcpListener::bind((ip, 0))
+            .with_context(|| format!("{ip} でサーバーを起動できませんでした"))?;
+        let host = listener.local_addr()?.to_string();
+        let endpoint = Self {
+            host,
+            token: random_hex()?,
+            lan,
+            closed: AtomicBool::new(false),
+            connections: AtomicUsize::new(0),
+        };
+        Ok((listener, endpoint))
+    }
+
+    fn url(&self) -> String {
+        format!("http://{}/{}", self.host, self.token)
+    }
+}
+
+/// LAN 側だけに付ける制限
+struct LanGuard {
+    own_ip: IpAddr,
+    wrong_tokens: AtomicUsize,
+    device: Mutex<Option<IpAddr>>,
+}
+
+impl LanGuard {
+    fn new(own_ip: Ipv4Addr) -> Self {
+        Self {
+            own_ip: own_ip.into(),
+            wrong_tokens: AtomicUsize::new(0),
+            device: Mutex::new(None),
+        }
+    }
+
+    /// 上限に達したちょうどその1回だけ true を返す
+    fn record_wrong_token(&self) -> bool {
+        self.wrong_tokens.fetch_add(1, Ordering::SeqCst) + 1 == MAX_WRONG_TOKENS
+    }
+
+    /// 最初に開いた端末だけを通す。URL を盗み見られても、別の端末からは使えない
+    fn admits(&self, peer: IpAddr) -> bool {
+        // URL を送るアプリのプレビューなど、この PC 自身からのアクセスは端末として数えない
+        if peer == self.own_ip {
+            return true;
+        }
+        let mut device = self.device.lock().unwrap_or_else(|e| e.into_inner());
+        *device.get_or_insert(peer) == peer
+    }
+}
+
+struct Shared {
     html: String,
     csp: String,
     choices: Vec<Choice>,
@@ -89,28 +155,29 @@ struct Shared {
 }
 
 pub struct Server {
-    listener: TcpListener,
-    port: u16,
-    token: String,
+    local: (TcpListener, Endpoint),
+    lan: Option<(TcpListener, Endpoint)>,
     nonce: String,
 }
 
 impl Server {
-    /// 空きポートで待ち受ける。外部の端末からは接続できない
-    pub fn bind() -> Result<Self> {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .context("ローカルサーバーを起動できませんでした")?;
-        let port = listener.local_addr()?.port();
+    /// 空きポートで待ち受ける。`lan` を渡さない限り、外部の端末からは接続できない
+    pub fn bind(lan: Option<Ipv4Addr>) -> Result<Self> {
         Ok(Self {
-            listener,
-            port,
-            token: random_hex()?,
+            local: Endpoint::bind(Ipv4Addr::LOCALHOST, None)?,
+            lan: lan
+                .map(|ip| Endpoint::bind(ip, Some(LanGuard::new(ip))))
+                .transpose()?,
             nonce: random_hex()?,
         })
     }
 
     pub fn url(&self) -> String {
-        format!("http://127.0.0.1:{}/{}", self.port, self.token)
+        self.local.1.url()
+    }
+
+    pub fn lan_url(&self) -> Option<String> {
+        self.lan.as_ref().map(|(_, endpoint)| endpoint.url())
     }
 
     pub fn nonce(&self) -> &str {
@@ -128,29 +195,17 @@ impl Server {
     ) -> Result<Status> {
         let (tx, rx) = mpsc::channel();
         let shared = Arc::new(Shared {
-            host: format!("127.0.0.1:{}", self.port),
             csp: content_security_policy(&self.nonce),
-            token: self.token,
             html,
             choices,
             answered: Mutex::new(false),
             accepted: tx,
         });
 
-        let acceptor = Arc::clone(&shared);
-        let listener = self.listener;
-        thread::spawn(move || {
-            for stream in listener.incoming() {
-                match stream {
-                    // ブラウザは使わない接続も先に張るので、接続ごとに分けて処理する
-                    Ok(stream) => {
-                        let shared = Arc::clone(&acceptor);
-                        thread::spawn(move || handle(stream, &shared));
-                    }
-                    Err(_) => thread::sleep(Duration::from_millis(50)),
-                }
-            }
-        });
+        for (listener, endpoint) in [Some(self.local), self.lan].into_iter().flatten() {
+            let shared = Arc::clone(&shared);
+            thread::spawn(move || serve(listener, Arc::new(endpoint), shared));
+        }
 
         let received = match timeout {
             None => Some(rx.recv().context("ローカルサーバーが停止しました")?),
@@ -177,6 +232,44 @@ impl Server {
         // 応答を送り終える前にプロセスが終わらないようにする
         let _ = accepted.responded.recv_timeout(IO_TIMEOUT);
         result.map(|()| accepted.outcome.status)
+    }
+}
+
+/// 受け口が閉じられるまで接続を受け付ける
+fn serve(listener: TcpListener, endpoint: Arc<Endpoint>, shared: Arc<Shared>) {
+    for stream in listener.incoming() {
+        if endpoint.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let Ok(stream) = stream else {
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+        if endpoint.connections.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            endpoint.connections.fetch_sub(1, Ordering::SeqCst);
+            continue;
+        }
+        // ブラウザは使わない接続も先に張るので、接続ごとに分けて処理する
+        let (endpoint, shared) = (Arc::clone(&endpoint), Arc::clone(&shared));
+        thread::spawn(move || {
+            handle(stream, &endpoint, &shared);
+            endpoint.connections.fetch_sub(1, Ordering::SeqCst);
+        });
+    }
+}
+
+/// LAN の受け口だけを閉じる。プロセスごと止めると、同じネットワークの
+/// 誰でも待機を中断できてしまうため、手元の受け口は残す
+fn close_lan(endpoint: &Endpoint, shared: &Shared) {
+    endpoint.closed.store(true, Ordering::SeqCst);
+    // 待ち受け中のスレッドを起こし、ポートを閉じさせる
+    let _ = TcpStream::connect(&endpoint.host);
+    let answered = shared.answered.lock().unwrap_or_else(|e| e.into_inner());
+    // 回答後に書くと、結果が最後の行でなくなる
+    if !*answered {
+        eprintln!(
+            "まちがったトークンで{MAX_WRONG_TOKENS}回アクセスされたため、LAN からの受け付けを終了しました。この PC からは引き続き回答できます"
+        );
     }
 }
 
@@ -216,7 +309,7 @@ impl Head {
     }
 }
 
-fn handle(mut stream: TcpStream, shared: &Shared) {
+fn handle(mut stream: TcpStream, endpoint: &Endpoint, shared: &Shared) {
     let deadline = Instant::now() + IO_TIMEOUT;
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
     let Ok((head, rest)) = read_head(&mut stream, deadline) else {
@@ -224,7 +317,17 @@ fn handle(mut stream: TcpStream, shared: &Shared) {
     };
 
     let mut responded = None;
-    let response = respond(&mut stream, shared, &head, rest, deadline, &mut responded)
+    let response = authorize(&stream, endpoint, shared, &head)
+        .and_then(|route| {
+            let request = Request {
+                head: &head,
+                route,
+                origin: format!("http://{}", endpoint.host),
+                body_start: rest,
+                deadline,
+            };
+            respond(&mut stream, shared, request, &mut responded)
+        })
         .unwrap_or_else(|rejection| rejection);
     let _ = write_response(&mut stream, shared, &response);
     if let Some(responded) = responded {
@@ -242,27 +345,70 @@ fn handle(mut stream: TcpStream, shared: &Shared) {
     }
 }
 
-fn respond(
-    stream: &mut TcpStream,
+/// ここを通ったリクエストだけが、ページと回答に触れられる。トークンより後ろのパスを返す
+fn authorize<'a>(
+    stream: &TcpStream,
+    endpoint: &Endpoint,
     shared: &Shared,
-    head: &Head,
-    body_start: Vec<u8>,
-    deadline: Instant,
-    responded: &mut Option<mpsc::Sender<()>>,
-) -> std::result::Result<Response, Response> {
-    let not_found = || Response::text("404 Not Found", "見つかりません");
-    let forbidden = || Response::text("403 Forbidden", "許可されていないリクエストです");
-
+    head: &'a Head,
+) -> std::result::Result<Option<&'a str>, Response> {
+    if endpoint.closed.load(Ordering::SeqCst) {
+        return Err(not_found());
+    }
     // DNS リバインディング対策
-    if head.header("host") != Some(shared.host.as_str()) {
+    if head.header("host") != Some(endpoint.host.as_str()) {
         return Err(forbidden());
     }
     let mut segments = head.path.trim_start_matches('/').splitn(2, '/');
-    if !constant_time_eq(segments.next().unwrap_or(""), &shared.token) {
+    let token = segments.next().unwrap_or("");
+    if !constant_time_eq(token, &endpoint.token) {
+        // favicon の取得やポートスキャンで閉じないよう、当たりうる形のものだけ数える
+        let is_guess =
+            token.len() == endpoint.token.len() && token.bytes().all(|b| b.is_ascii_hexdigit());
+        if let Some(lan) = &endpoint.lan
+            && is_guess
+            && lan.record_wrong_token()
+        {
+            close_lan(endpoint, shared);
+        }
         return Err(not_found());
     }
+    if let Some(lan) = &endpoint.lan {
+        let peer = stream.peer_addr().map_err(|_| forbidden())?.ip();
+        if !lan.admits(peer) {
+            return Err(Response::text(
+                "403 Forbidden",
+                "この URL は、最初に開いた端末でだけ使えます",
+            ));
+        }
+    }
+    Ok(segments.next())
+}
 
-    match (head.method.as_str(), segments.next()) {
+fn not_found() -> Response {
+    Response::text("404 Not Found", "見つかりません")
+}
+
+fn forbidden() -> Response {
+    Response::text("403 Forbidden", "許可されていないリクエストです")
+}
+
+struct Request<'a> {
+    head: &'a Head,
+    route: Option<&'a str>,
+    origin: String,
+    body_start: Vec<u8>,
+    deadline: Instant,
+}
+
+fn respond(
+    stream: &mut TcpStream,
+    shared: &Shared,
+    request: Request,
+    responded: &mut Option<mpsc::Sender<()>>,
+) -> std::result::Result<Response, Response> {
+    let head = request.head;
+    match (head.method.as_str(), request.route) {
         ("GET", None) => Ok(Response {
             status: "200 OK",
             content_type: "text/html; charset=utf-8",
@@ -270,7 +416,7 @@ fn respond(
         }),
         ("POST", Some("answer")) => {
             // 他サイトからの送信対策
-            if head.header("origin") != Some(format!("http://{}", shared.host).as_str()) {
+            if head.header("origin") != Some(request.origin.as_str()) {
                 return Err(forbidden());
             }
             let media_type = head.header("content-type").unwrap_or("");
@@ -288,7 +434,7 @@ fn respond(
             if length > MAX_BODY {
                 return Err(Response::text("413 Content Too Large", "回答が長すぎます"));
             }
-            let body = read_body(stream, body_start, length, deadline)
+            let body = read_body(stream, request.body_start, length, request.deadline)
                 .map_err(|_| Response::text("408 Request Timeout", "読み取れませんでした"))?;
             let outcome = parse_submission(&body, &shared.choices)
                 .map_err(|e| Response::text("400 Bad Request", &e.to_string()))?;
@@ -462,6 +608,40 @@ fn constant_time_eq(a: &str, b: &str) -> bool {
             == 0
 }
 
+/// LAN で待ち受けてよいアドレスか。インターネットに直接出るアドレスは使わせない
+fn is_lan_ip(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    // 100.64.0.0/10 は Tailscale などの VPN が使う
+    ip.is_private() || (a == 100 && (64..128).contains(&b))
+}
+
+/// `--lan` の値を読む。空なら自動で選ぶ
+pub fn parse_lan(arg: &str) -> std::result::Result<Ipv4Addr, String> {
+    let ip = if arg.is_empty() {
+        default_route_ip().ok_or(
+            "LAN の IP アドレスが見つかりません。--lan=192.168.0.10 のように指定してください",
+        )?
+    } else {
+        arg.parse()
+            .map_err(|_| "IPv4 アドレスで指定してください（例: --lan=192.168.0.10）")?
+    };
+    if is_lan_ip(ip) {
+        Ok(ip)
+    } else {
+        Err(format!("{ip} はプライベートアドレスではないため使えません"))
+    }
+}
+
+/// 外向きの通信に使われるアドレス。UDP の connect は宛先を決めるだけで、何も送信しない
+fn default_route_ip() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) => Some(ip),
+        IpAddr::V6(_) => None,
+    }
+}
+
 /// `ID=ラベル` を選択肢として読む
 pub fn parse_choice(arg: &str) -> std::result::Result<Choice, String> {
     let example = "例: --choice revise=\"方針を再検討する\"";
@@ -584,6 +764,38 @@ mod tests {
         for arg in ["", "30", "0s", "-1s", "m", "1分", "99999999999999999999h"] {
             assert!(parse_timeout(arg).is_err(), "{arg}");
         }
+    }
+
+    #[test]
+    fn lan_accepts_only_private_addresses() {
+        for ip in ["192.168.0.80", "10.0.0.1", "172.16.0.1", "100.100.1.2"] {
+            assert!(parse_lan(ip).is_ok(), "{ip}");
+        }
+        for ip in [
+            "0.0.0.0",
+            "127.0.0.1",
+            "8.8.8.8",
+            "100.63.0.1",
+            "100.128.0.1",
+            "172.32.0.1",
+            "::1",
+            "x",
+        ] {
+            assert!(parse_lan(ip).is_err(), "{ip}");
+        }
+    }
+
+    #[test]
+    fn lan_admits_only_the_first_device() {
+        let own = Ipv4Addr::new(192, 168, 0, 80);
+        let phone = IpAddr::from([192, 168, 0, 5]);
+        let other = IpAddr::from([192, 168, 0, 6]);
+        let guard = LanGuard::new(own);
+        assert!(guard.admits(own.into()));
+        assert!(guard.admits(phone));
+        assert!(!guard.admits(other));
+        assert!(guard.admits(phone));
+        assert!(guard.admits(own.into()));
     }
 
     #[test]

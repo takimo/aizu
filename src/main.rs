@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::io::Write;
+use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::thread;
@@ -40,9 +41,21 @@ struct Cli {
     #[arg(long, requires = "wait")]
     json: bool,
 
-    /// 待つ時間の上限（例: 90s、30m、2h。省略時は無期限）
+    /// 待つ時間の上限（例: 90s、30m、2h。省略時は無期限、--lan では30m）
     #[arg(long, value_name = "時間", requires = "wait", value_parser = wait::parse_timeout)]
     timeout: Option<Duration>,
+
+    /// 同じネットワークの端末からも回答できるようにする。通信は暗号化されない
+    #[arg(
+        long,
+        value_name = "IP",
+        requires = "wait",
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "",
+        value_parser = wait::parse_lan
+    )]
+    lan: Option<Ipv4Addr>,
 }
 
 fn main() -> Result<ExitCode> {
@@ -90,7 +103,7 @@ fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCod
     } else {
         cli.choices
     };
-    let server = Server::bind()?;
+    let server = Server::bind(cli.lan)?;
     let html = page::build_html(
         file_path,
         markdown,
@@ -102,11 +115,19 @@ fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCod
 
     let url = server.url();
     eprintln!("回答を待っています: {url}");
+    let mut timeout = cli.timeout;
+    if let Some(lan_url) = server.lan_url() {
+        timeout = timeout.or(Some(wait::LAN_DEFAULT_TIMEOUT));
+        eprintln!("同じネットワークの端末から: {lan_url}");
+        eprintln!(
+            "注意: 通信は暗号化されません。公共の Wi-Fi では、文書と回答を盗み見られるおそれがあります"
+        );
+    }
     if !cli.no_open {
         open_url(url);
     }
 
-    let status = server.wait(html, choices.clone(), cli.timeout, |outcome| {
+    let status = server.wait(html, choices.clone(), timeout, |outcome| {
         print_outcome(outcome, &choices, cli.json)
     })?;
     Ok(match status {
