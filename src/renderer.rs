@@ -58,8 +58,8 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                 Tag::Link {
                     dest_url, title, ..
                 } => {
-                    let is_external = dest_url.starts_with("http://")
-                        || dest_url.starts_with("https://");
+                    let is_external =
+                        dest_url.starts_with("http://") || dest_url.starts_with("https://");
                     if is_external {
                         html.push_str(&format!(
                             r#"<a href="{}" title="{}" target="_blank" rel="noopener noreferrer">"#,
