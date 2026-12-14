@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::network::{self, Lan};
 use crate::page::Choice;
+use crate::t;
 
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 1024 * 1024;
@@ -101,8 +102,12 @@ struct Endpoint {
 
 impl Endpoint {
     fn bind(ip: Ipv4Addr, lan: Option<LanGuard>) -> Result<(TcpListener, Self)> {
-        let listener = TcpListener::bind((ip, 0))
-            .with_context(|| format!("{ip} でサーバーを起動できませんでした"))?;
+        let listener = TcpListener::bind((ip, 0)).with_context(|| {
+            t!(
+                "{ip} でサーバーを起動できませんでした",
+                "Could not start the server on {ip}"
+            )
+        })?;
         let host = listener.local_addr()?.to_string();
         let endpoint = Self {
             host,
@@ -243,7 +248,9 @@ impl Server {
         }
 
         let received = match timeout {
-            None => Some(rx.recv().context("ローカルサーバーが停止しました")?),
+            None => Some(rx.recv().with_context(|| {
+                t!("ローカルサーバーが停止しました", "The local server stopped")
+            })?),
             Some(timeout) => match rx.recv_timeout(timeout) {
                 Ok(accepted) => Some(accepted),
                 Err(_) => {
@@ -308,7 +315,10 @@ fn close_lan_if_moved(endpoint: &Endpoint, shared: &Shared) {
         close_lan(
             endpoint,
             shared,
-            "ネットワークが変わったか、確認できなくなった",
+            &t!(
+                "ネットワークが変わったか、確認できなくなった",
+                "the network changed or could not be verified"
+            ),
         );
     }
 }
@@ -324,7 +334,11 @@ fn close_lan(endpoint: &Endpoint, shared: &Shared, reason: &str) {
         // 回答後に書くと、結果が最後の行でなくなる
         if !*answered {
             eprintln!(
-                "{reason}ため、LAN からの受け付けを終了しました。この PC からは引き続き回答できます"
+                "{}",
+                t!(
+                    "{reason}ため、LAN からの受け付けを終了しました。この PC からは引き続き回答できます",
+                    "Stopped accepting answers over the LAN, because {reason}. You can still answer from this computer"
+                )
             );
         }
     }
@@ -432,7 +446,10 @@ fn authorize<'a>(
             && is_guess
             && lan.record_wrong_token()
         {
-            let reason = format!("まちがったトークンで{MAX_WRONG_TOKENS}回アクセスされた");
+            let reason = t!(
+                "まちがったトークンで{MAX_WRONG_TOKENS}回アクセスされた",
+                "a wrong token was used {MAX_WRONG_TOKENS} times"
+            );
             close_lan(endpoint, shared, &reason);
         }
         return Err(not_found());
@@ -442,7 +459,10 @@ fn authorize<'a>(
         if !lan.admits(peer) {
             return Err(Response::text(
                 "403 Forbidden",
-                "この URL は、最初に開いた端末でだけ使えます",
+                &t!(
+                    "この URL は、最初に開いた端末でだけ使えます",
+                    "This URL works only on the device that opened it first"
+                ),
             ));
         }
     }
@@ -450,11 +470,17 @@ fn authorize<'a>(
 }
 
 fn not_found() -> Response {
-    Response::text("404 Not Found", "見つかりません")
+    Response::text("404 Not Found", &t!("見つかりません", "Not found"))
 }
 
 fn forbidden() -> Response {
-    Response::text("403 Forbidden", "許可されていないリクエストです")
+    Response::text(
+        "403 Forbidden",
+        &t!(
+            "許可されていないリクエストです",
+            "This request is not allowed"
+        ),
+    )
 }
 
 struct Request<'a> {
@@ -488,18 +514,31 @@ fn respond(
             if !media_type.eq_ignore_ascii_case("application/json") {
                 return Err(Response::text(
                     "415 Unsupported Media Type",
-                    "application/json で送ってください",
+                    &t!("application/json で送ってください", "Send application/json"),
                 ));
             }
             let length: usize = head
                 .header("content-length")
                 .and_then(|v| v.parse().ok())
-                .ok_or_else(|| Response::text("411 Length Required", "長さが必要です"))?;
+                .ok_or_else(|| {
+                    Response::text(
+                        "411 Length Required",
+                        &t!("長さが必要です", "A length is required"),
+                    )
+                })?;
             if length > MAX_BODY {
-                return Err(Response::text("413 Content Too Large", "回答が長すぎます"));
+                return Err(Response::text(
+                    "413 Content Too Large",
+                    &t!("回答が長すぎます", "The answer is too long"),
+                ));
             }
-            let body = read_body(stream, request.body_start, length, request.deadline)
-                .map_err(|_| Response::text("408 Request Timeout", "読み取れませんでした"))?;
+            let body =
+                read_body(stream, request.body_start, length, request.deadline).map_err(|_| {
+                    Response::text(
+                        "408 Request Timeout",
+                        &t!("読み取れませんでした", "Could not read the answer"),
+                    )
+                })?;
             let outcome = parse_submission(&body, &shared.choices)
                 .map_err(|e| Response::text("400 Bad Request", &e.to_string()))?;
             accept(shared, outcome, responded)
@@ -518,7 +557,10 @@ fn accept(
     {
         let mut answered = shared.answered.lock().unwrap_or_else(|e| e.into_inner());
         if *answered {
-            return Err(Response::text("409 Conflict", "すでに回答済みです"));
+            return Err(Response::text(
+                "409 Conflict",
+                &t!("すでに回答済みです", "Already answered"),
+            ));
         }
         *answered = true;
         let _ = shared.accepted.send(Accepted {
@@ -530,18 +572,22 @@ fn accept(
     *responded = Some(responded_tx);
 
     if delivered_rx.recv().unwrap_or(false) {
-        Ok(Response::text("200 OK", "受け取りました"))
+        Ok(Response::text("200 OK", &t!("受け取りました", "Received")))
     } else {
         Err(Response::text(
             "500 Internal Server Error",
-            "回答を出力できませんでした",
+            &t!("回答を出力できませんでした", "Could not output the answer"),
         ))
     }
 }
 
 fn parse_submission(body: &[u8], choices: &[Choice]) -> Result<Outcome> {
-    let submission =
-        serde_json::from_slice(body).map_err(|_| anyhow!("回答の形式が正しくありません"))?;
+    let submission = serde_json::from_slice(body).map_err(|_| {
+        anyhow!(t!(
+            "回答の形式が正しくありません",
+            "The answer is not in the expected format"
+        ))
+    })?;
     match submission {
         Submission::Dismiss => Ok(Outcome::without_answer(Status::Dismissed)),
         Submission::Answer {
@@ -550,7 +596,10 @@ fn parse_submission(body: &[u8], choices: &[Choice]) -> Result<Outcome> {
             annotations,
         } => {
             if !choices.iter().any(|c| c.id == action) {
-                return Err(anyhow!("選択肢にない回答です"));
+                return Err(anyhow!(t!(
+                    "選択肢にない回答です",
+                    "The answer is not one of the choices"
+                )));
             }
             Ok(Outcome {
                 version: 1,
@@ -579,7 +628,10 @@ fn read_head(stream: &mut TcpStream, deadline: Instant) -> Result<(Head, Vec<u8>
     loop {
         let n = read_until(stream, &mut buf, deadline)?;
         if n == 0 {
-            return Err(anyhow!("接続が閉じられました"));
+            return Err(anyhow!(t!(
+                "接続が閉じられました",
+                "The connection was closed"
+            )));
         }
         data.extend_from_slice(&buf[..n]);
 
@@ -601,7 +653,10 @@ fn read_head(stream: &mut TcpStream, deadline: Instant) -> Result<(Head, Vec<u8>
             return Ok((head, data[end..].to_vec()));
         }
         if data.len() > MAX_HEAD {
-            return Err(anyhow!("ヘッダーが長すぎます"));
+            return Err(anyhow!(t!(
+                "ヘッダーが長すぎます",
+                "The headers are too long"
+            )));
         }
     }
 }
@@ -616,7 +671,10 @@ fn read_body(
     while body.len() < length {
         let n = read_until(stream, &mut buf, deadline)?;
         if n == 0 {
-            return Err(anyhow!("本文が途中で終わりました"));
+            return Err(anyhow!(t!(
+                "本文が途中で終わりました",
+                "The body ended early"
+            )));
         }
         body.extend_from_slice(&buf[..n]);
     }
@@ -660,7 +718,12 @@ fn content_security_policy(nonce: &str) -> String {
 
 fn random_hex() -> Result<String> {
     let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).map_err(|e| anyhow!("乱数を取得できませんでした: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| {
+        anyhow!(t!(
+            "乱数を取得できませんでした: {e}",
+            "Could not get random numbers: {e}"
+        ))
+    })?;
     Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
@@ -682,38 +745,58 @@ fn is_lan_ip(ip: Ipv4Addr) -> bool {
 /// `--lan` の値を読む。空なら自動で選ぶ
 pub fn parse_lan(arg: &str) -> std::result::Result<Ipv4Addr, String> {
     let ip = if arg.is_empty() {
-        network::default_route_ip().ok_or(
-            "LAN の IP アドレスが見つかりません。--lan=192.168.0.10 のように指定してください",
-        )?
+        network::default_route_ip().ok_or_else(|| {
+            t!(
+                "LAN の IP アドレスが見つかりません。--lan=192.168.0.10 のように指定してください",
+                "No LAN IP address found. Specify one, such as --lan=192.168.0.10"
+            )
+        })?
     } else {
-        arg.parse()
-            .map_err(|_| "IPv4 アドレスで指定してください（例: --lan=192.168.0.10）")?
+        arg.parse().map_err(|_| {
+            t!(
+                "IPv4 アドレスで指定してください（例: --lan=192.168.0.10）",
+                "Specify an IPv4 address, such as --lan=192.168.0.10"
+            )
+        })?
     };
     if is_lan_ip(ip) {
         Ok(ip)
     } else {
-        Err(format!("{ip} はプライベートアドレスではないため使えません"))
+        Err(t!(
+            "{ip} はプライベートアドレスではないため使えません",
+            "{ip} cannot be used because it is not a private address"
+        ))
     }
 }
 
 /// `ID=ラベル` を選択肢として読む
 pub fn parse_choice(arg: &str) -> std::result::Result<Choice, String> {
-    let example = "例: --choice revise=\"方針を再検討する\"";
-    let (id, label) = arg
-        .split_once('=')
-        .ok_or_else(|| format!("ID=ラベル の形で指定してください（{example}）"))?;
+    let example = t!(
+        "例: --choice revise=\"方針を再検討する\"",
+        "example: --choice revise=\"Rethink the approach\""
+    );
+    let (id, label) = arg.split_once('=').ok_or_else(|| {
+        t!(
+            "ID=ラベル の形で指定してください（{example}）",
+            "Use the form ID=LABEL ({example})"
+        )
+    })?;
     let valid_id = id.starts_with(|c: char| c.is_ascii_lowercase())
         && id
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-');
     if !valid_id {
-        return Err(format!(
-            "ID は英小文字で始め、英小文字・数字・_・- だけを使ってください（{example}）"
+        return Err(t!(
+            "ID は英小文字で始め、英小文字・数字・_・- だけを使ってください（{example}）",
+            "The ID must start with a lowercase letter and use only lowercase letters, digits, _ and - ({example})"
         ));
     }
     let label = label.trim();
     if label.is_empty() {
-        return Err(format!("ラベルが空です（{example}）"));
+        return Err(t!(
+            "ラベルが空です（{example}）",
+            "The label is empty ({example})"
+        ));
     }
     Ok(Choice {
         id: id.to_string(),
@@ -731,18 +814,25 @@ pub fn duplicate_id(choices: &[Choice]) -> Option<&str> {
 }
 
 pub fn default_choices() -> Vec<Choice> {
-    [("approve", "承認する"), ("revise", "修正を依頼する")]
-        .map(|(id, label)| Choice {
-            id: id.to_string(),
-            label: label.to_string(),
-        })
-        .to_vec()
+    [
+        ("approve", t!("承認する", "Approve")),
+        ("revise", t!("修正を依頼する", "Request changes")),
+    ]
+    .map(|(id, label)| Choice {
+        id: id.to_string(),
+        label,
+    })
+    .to_vec()
 }
 
 /// `90s` `30m` `2h` を読む
 pub fn parse_timeout(arg: &str) -> std::result::Result<Duration, String> {
-    let error =
-        || "90s、30m、2h のように、1以上の数と単位（s / m / h）で指定してください".to_string();
+    let error = || {
+        t!(
+            "90s、30m、2h のように、1以上の数と単位（s / m / h）で指定してください",
+            "Use a number of at least 1 and a unit (s, m or h), such as 90s, 30m or 2h"
+        )
+    };
     let unit = match arg.chars().last() {
         Some('s') => 1,
         Some('m') => 60,
@@ -765,12 +855,16 @@ pub fn format_text(outcome: &Outcome, choices: &[Choice]) -> Option<String> {
         .iter()
         .find(|c| c.id == action)
         .map_or("", |c| c.label.as_str());
-    let mut text = format!("回答: {label} ({action})\n");
+    let mut text = t!("回答: {label} ({action})\n", "Answer: {label} ({action})\n");
     if !outcome.comment.trim().is_empty() {
-        text.push_str(&format!("\nコメント:\n{}\n", outcome.comment.trim()));
+        text.push_str(&format!(
+            "\n{}:\n{}\n",
+            t!("コメント", "Comment"),
+            outcome.comment.trim()
+        ));
     }
     if !outcome.annotations.is_empty() {
-        text.push_str("\n指摘:\n");
+        text.push_str(&t!("\n指摘:\n", "\nAnnotations:\n"));
     }
     for a in &outcome.annotations {
         let line = match a.line_end {
