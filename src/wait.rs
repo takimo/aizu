@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
-use crate::network;
+use crate::network::{self, Lan};
 use crate::page::Choice;
 
 const MAX_HEAD: usize = 16 * 1024;
@@ -185,15 +185,21 @@ pub struct Server {
 }
 
 impl Server {
-    /// 空きポートで待ち受ける。`lan` を渡さない限り、外部の端末からは接続できない
-    pub fn bind(lan: Option<Ipv4Addr>) -> Result<Self> {
+    /// 空きポートで待ち受ける。`open_lan` を呼ばない限り、外部の端末からは接続できない
+    pub fn bind() -> Result<Self> {
         Ok(Self {
             local: Endpoint::bind(Ipv4Addr::LOCALHOST, None)?,
-            lan: lan
-                .map(|ip| Endpoint::bind(ip, Some(LanGuard::new(ip, network::watch(ip)))))
-                .transpose()?,
+            lan: None,
             nonce: random_hex()?,
         })
+    }
+
+    /// LAN の受け口を加える。失敗しても、手元の受け口はそのまま使える
+    pub fn open_lan(&mut self, lan: Lan) -> Result<()> {
+        let ip = lan.ip;
+        let guard = LanGuard::new(ip, move || lan.is_unchanged());
+        self.lan = Some(Endpoint::bind(ip, Some(guard))?);
+        Ok(())
     }
 
     pub fn url(&self) -> String {
