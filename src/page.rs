@@ -4,6 +4,7 @@ use anyhow::Result;
 use minijinja::{Environment, context};
 use serde::Serialize;
 
+use crate::lang::{self, Lang};
 use crate::renderer;
 
 /// 人に示す選択肢。id は機械向け、label は表示用
@@ -21,11 +22,22 @@ pub struct WaitPage<'a> {
     pub nonce: &'a str,
 }
 
+/// 画面の文言
+fn text(lang: Lang) -> Result<serde_json::Value> {
+    Ok(serde_json::from_str(match lang {
+        Lang::En => include_str!("../templates/text.en.json"),
+        Lang::Ja => include_str!("../templates/text.ja.json"),
+    })?)
+}
+
 /// Markdown からページ全体の HTML を作る
 pub fn build_html(file_path: &Path, markdown: &str, wait: Option<&WaitPage>) -> Result<String> {
+    let lang = lang::current();
     let mut env = Environment::new();
     env.add_template("aizu", include_str!("../templates/aizu.html"))?;
     let html = env.get_template("aizu")?.render(context! {
+        lang => match lang { Lang::En => "en", Lang::Ja => "ja" },
+        t => text(lang)?,
         file_name => file_name(file_path),
         file_path => file_path.to_string_lossy(),
         rendered_html => renderer::render_with_line_numbers(markdown),
@@ -42,4 +54,31 @@ pub fn file_name(file_path: &Path) -> &str {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("document.md")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn every_text_used_in_the_page_exists_in_both_languages() {
+        let keys = |lang| -> BTreeSet<String> {
+            let text = text(lang).unwrap();
+            text.as_object().unwrap().keys().cloned().collect()
+        };
+        let template = include_str!("../templates/aizu.html");
+        let used: BTreeSet<String> = ["{{ t.", "T."]
+            .iter()
+            .flat_map(|prefix| template.split(prefix).skip(1))
+            .map(|rest| {
+                rest.chars()
+                    .take_while(|c| c.is_ascii_lowercase() || *c == '_')
+                    .collect()
+            })
+            .collect();
+        assert_eq!(keys(Lang::Ja), used);
+        assert_eq!(keys(Lang::En), used);
+    }
 }

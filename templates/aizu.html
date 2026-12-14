@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="ja">
+<html lang="{{ lang }}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -441,31 +441,31 @@ body.answered #floating-btn, body.answered #comment-popup { display: none !impor
 
   <div id="comment-pane">
     <div id="comment-pane-header">
-      <h2>コメント</h2><span id="comment-count"></span>
+      <h2>{{ t.comments }}</h2><span id="comment-count"></span>
       {%- if wait %}
       <div id="bottom-bar">
-        <button type="button" id="copy-btn" disabled>プロンプトをコピー</button>
+        <button type="button" id="copy-btn" disabled>{{ t.copy }}</button>
       </div>
       {%- endif %}
     </div>
     <div id="comment-list">
-      <div id="no-comments">本文を選択すると、ここにコメントを残せます。</div>
+      <div id="no-comments">{{ t.no_comments }}</div>
     </div>
     {%- if not wait %}
     <div id="bottom-bar">
-      <button type="button" id="copy-btn" disabled>プロンプトをコピー</button>
+      <button type="button" id="copy-btn" disabled>{{ t.copy }}</button>
     </div>
     {%- endif %}
     {%- if wait %}
     <div id="answer-panel">
       <svg id="answer-seal" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="2" fill="var(--shu)"/><path fill="none" stroke="#fff" stroke-width="4" d="M17.6 6.5C16.6 14 13.4 20.5 7.5 25.5M16.4 13.5c1.6 5.2 4.4 9.2 8.6 12"/></svg>
-      <textarea id="answer-comment" aria-label="全体へのコメント（任意）" placeholder="全体へのコメント（任意）"></textarea>
+      <textarea id="answer-comment" aria-label="{{ t.overall }}" placeholder="{{ t.overall }}"></textarea>
       <div id="choices">
       {%- for choice in wait.choices %}
       <button type="button" data-action="{{ choice.id | e }}">{{ choice.label | e }}</button>
       {%- endfor %}
       </div>
-      <button type="button" id="answer-dismiss" class="text-btn">回答せずに閉じる</button>
+      <button type="button" id="answer-dismiss" class="text-btn">{{ t.dismiss }}</button>
       <div id="answer-status" role="status"></div>
     </div>
     {%- endif %}
@@ -473,15 +473,15 @@ body.answered #floating-btn, body.answered #comment-popup { display: none !impor
 </div>
 
 <div id="floating-btn">
-  <button id="add-comment-btn">コメントを追加</button>
+  <button id="add-comment-btn">{{ t.add_comment }}</button>
 </div>
 
 <div id="comment-popup">
   <div class="popup-meta" id="popup-meta"></div>
-  <textarea id="popup-textarea" placeholder="コメントを入力（修正指示・誤字修正・質問など）"></textarea>
+  <textarea id="popup-textarea" placeholder="{{ t.comment_placeholder }}"></textarea>
   <div class="popup-actions">
-    <button class="btn-cancel" id="popup-cancel">キャンセル</button>
-    <button class="btn-save" id="popup-save">追加</button>
+    <button class="btn-cancel" id="popup-cancel">{{ t.cancel }}</button>
+    <button class="btn-save" id="popup-save">{{ t.add }}</button>
   </div>
 </div>
 
@@ -489,6 +489,7 @@ body.answered #floating-btn, body.answered #comment-popup { display: none !impor
 <script{% if wait %} nonce="{{ wait.nonce }}"{% endif %}>{{ mermaid_js | safe }}</script>
 <script{% if wait %} nonce="{{ wait.nonce }}"{% endif %}>
 const FILE_PATH = {{ file_path | tojson }};
+const T = {{ t | tojson }};
 
 // --- コメントデータ ---
 // { id, lineStart, lineEnd, quote, text, highlightEl }
@@ -688,8 +689,8 @@ function renderComments() {
         <div class="c-head"><span class="c-quote">${escHtml(c.quote)}</span><span class="c-line">${lineShort(c)}</span></div>
         <textarea class="c-text-input" id="edit-ta-${c.id}">${escHtml(c.text)}</textarea>
         <div class="c-actions">
-          <button class="btn-cancel" data-id="${c.id}">キャンセル</button>
-          <button class="btn-save-edit" data-id="${c.id}">保存</button>
+          <button class="btn-cancel" data-id="${c.id}">${T.cancel}</button>
+          <button class="btn-save-edit" data-id="${c.id}">${T.save}</button>
         </div>`;
       card.querySelector('.btn-cancel').addEventListener('click', () => {
         editingId = null;
@@ -707,8 +708,8 @@ function renderComments() {
         <div class="c-head"><span class="c-quote">${escHtml(c.quote)}</span><span class="c-line">${lineShort(c)}</span></div>
         <div class="c-text">${escHtml(c.text)}</div>
         <div class="c-actions">
-          <button class="btn-edit" data-id="${c.id}">編集</button>
-          <button class="btn-delete" data-id="${c.id}">削除</button>
+          <button class="btn-edit" data-id="${c.id}">${T.edit}</button>
+          <button class="btn-delete" data-id="${c.id}">${T.delete}</button>
         </div>`;
       card.querySelector('.btn-edit').addEventListener('click', () => {
         editingId = c.id;
@@ -750,9 +751,9 @@ function generatePrompt() {
 
   const sorted = [...comments].sort((a, b) => a.lineStart - b.lineStart);
   const lines = [
-    `以下のファイルを確認し、指摘をもとに修正してください。`,
+    T.prompt_intro,
     ``,
-    `ファイル: ${FILE_PATH}`,
+    `${T.prompt_file}: ${FILE_PATH}`,
     ``,
     `---`,
     ``,
@@ -777,8 +778,8 @@ document.getElementById('copy-btn').addEventListener('click', async () => {
   if (!prompt) return;
   await navigator.clipboard.writeText(prompt);
   const btn = document.getElementById('copy-btn');
-  btn.textContent = 'コピーしました';
-  setTimeout(() => { btn.textContent = 'プロンプトをコピー'; }, 2000);
+  btn.textContent = T.copied;
+  setTimeout(() => { btn.textContent = T.copy; }, 2000);
 });
 
 // --- ユーティリティ ---
@@ -860,7 +861,7 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
     // トグルボタン
     const btn = document.createElement('button');
     btn.className = 'mermaid-toggle';
-    btn.textContent = 'コードを見る';
+    btn.textContent = T.show_code;
     wrapper.appendChild(btn);
 
     let showingCode = false;
@@ -868,7 +869,7 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
       showingCode = !showingCode;
       pre.style.display = showingCode ? 'none' : 'block';
       codeView.style.display = showingCode ? 'block' : 'none';
-      btn.textContent = showingCode ? 'プレビューを見る' : 'コードを見る';
+      btn.textContent = showingCode ? T.show_preview : T.show_code;
       floatingBtn.style.display = 'none';
       pendingRange = null;
     });
@@ -882,7 +883,7 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
         range: null,
         lineStart,
         lineEnd,
-        quote: '(Mermaidダイアグラム全体)',
+        quote: T.whole_diagram,
         anchorRect: { left: rect.left, bottom: rect.bottom },
       };
 
@@ -944,7 +945,7 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
 
   async function send(body) {
     buttons.forEach(b => { b.disabled = true; });
-    showStatus('送信しています…', false);
+    showStatus(T.sending, false);
     let message;
     try {
       const res = await fetch(`${location.pathname}/answer`, {
@@ -959,17 +960,17 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
         commentEl.disabled = true;
         if (body.kind === 'dismiss') {
           document.body.classList.add('dismissed');
-          showStatus('回答せずに閉じました\nこのタブは閉じて構いません。', false);
+          showStatus(T.dismissed, false);
           return;
         }
         document.getElementById('favicon').href = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='3' fill='%23d5341a'/%3E%3Cg fill='none' stroke='%23fff' stroke-width='4'%3E%3Cpath d='M17.6 6.5C16.6 14 13.4 20.5 7.5 25.5M16.4 13.5c1.6 5.2 4.4 9.2 8.6 12'/%3E%3C/g%3E%3C/svg%3E";
-        showStatus('合図を送りました\nこのタブは閉じて構いません。', false);
+        showStatus(T.sent, false);
         return;
       }
-      message = `送信できませんでした: ${await res.text()}`;
+      message = T.send_failed + await res.text();
     } catch {
-      message = 'aizu に接続できません。回答済みか、終了した可能性があります。'
-        + (canCopy ? '内容は「プロンプトをコピー」で取り出せます。' : '');
+      message = T.unreachable
+        + (canCopy ? T.unreachable_copy : '');
     }
     showStatus(message, true);
     buttons.forEach(b => { b.disabled = false; });
@@ -979,7 +980,7 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
     btn.addEventListener('click', () => {
       // 書きかけの指摘を黙って捨てない
       if (editingId !== null || (popup.style.display === 'block' && popupTextarea.value.trim())) {
-        showStatus('入力途中のコメントがあります。追加するか取り消してから回答してください。', true);
+        showStatus(T.unfinished, true);
         return;
       }
       send({ kind: 'answer', action: btn.dataset.action, comment: commentEl.value.trim(), annotations: annotations() });

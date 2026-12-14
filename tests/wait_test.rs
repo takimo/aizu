@@ -28,10 +28,11 @@ fn aizu(args: &[&str]) -> Command {
     command
 }
 
-/// 開発者が登録したネットワークに、テストの結果が左右されないようにする
+/// 開発者が登録したネットワークや言語の設定に、テストの結果が左右されないようにする
 fn isolate(command: &mut Command) {
     let config = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-config");
     command.env("XDG_CONFIG_HOME", config);
+    command.env("AIZU_LANG", "ja");
 }
 
 impl Session {
@@ -138,6 +139,19 @@ fn answer_is_printed_as_text_by_default() {
     assert_eq!(
         String::from_utf8(s.finish().stdout).unwrap(),
         "回答: 修正を依頼する (revise)\n\nコメント:\n直して\n\n指摘:\n\n[Line 3–5] \"q\"\n→ t\n"
+    );
+}
+
+#[test]
+fn page_and_result_follow_the_language() {
+    let s = Session::start(&["--lang", "en"]);
+    let page = s.get(&s.host, &s.path);
+    assert!(page.contains(r#"<html lang="en">"#));
+    assert!(page.contains("Request changes"));
+    s.answer(&json!({"kind": "answer", "action": "revise", "comment": "c"}));
+    assert_eq!(
+        String::from_utf8(s.finish().stdout).unwrap(),
+        "Answer: Request changes (revise)\n\nComment:\nc\n"
     );
 }
 

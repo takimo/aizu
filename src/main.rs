@@ -6,18 +6,20 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use aizu::lang::{self, Lang};
 use aizu::network::Lan;
 use aizu::page::{self, Choice, WaitPage};
+use aizu::t;
 use aizu::trust;
 use aizu::wait::{self, Outcome, Server, Status};
 use anyhow::{Context, Result};
 use clap::error::ErrorKind;
-use clap::{CommandFactory, Parser, Subcommand};
+use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
     name = "aizu",
-    about = "マークダウンをHTMLで表示してコメントを付けるツール",
+    about = "Review Markdown in your browser, and signal your AI agent to continue",
     args_conflicts_with_subcommands = true,
     subcommand_negates_reqs = true,
     disable_help_subcommand = true
@@ -26,35 +28,35 @@ struct Cli {
     #[command(subcommand)]
     command: Option<TopCommand>,
 
-    /// 対象のマークダウンファイル
+    /// Markdown file to review
     #[arg(required = true)]
     file: Option<PathBuf>,
 
-    /// 出力先（省略時は /tmp に出力）
+    /// Where to write the HTML (default: the temporary directory)
     #[arg(short, long)]
     output: Option<PathBuf>,
 
-    /// ブラウザを自動で開かない
+    /// Do not open the browser
     #[arg(long)]
     no_open: bool,
 
-    /// ブラウザで回答されるまで待ち、結果を標準出力に出す
+    /// Wait for an answer in the browser, then print it to stdout
     #[arg(long, conflicts_with = "output")]
     wait: bool,
 
-    /// 回答の選択肢（複数指定可。省略時は「承認する」「修正を依頼する」）
-    #[arg(long = "choice", value_name = "ID=ラベル", requires = "wait", value_parser = wait::parse_choice)]
+    /// Choice to offer; repeatable (default: "Approve" and "Request changes")
+    #[arg(long = "choice", value_name = "ID=LABEL", requires = "wait", value_parser = wait::parse_choice)]
     choices: Vec<Choice>,
 
-    /// 結果を1行のJSONで出す
+    /// Print the result as one line of JSON
     #[arg(long, requires = "wait")]
     json: bool,
 
-    /// 待つ時間の上限（例: 90s、30m、2h。省略時は無期限、--lan では30m）
-    #[arg(long, value_name = "時間", requires = "wait", value_parser = wait::parse_timeout)]
+    /// How long to wait, such as 90s, 30m or 2h (default: no limit, or 30m with --lan)
+    #[arg(long, value_name = "DURATION", requires = "wait", value_parser = wait::parse_timeout)]
     timeout: Option<Duration>,
 
-    /// 同じネットワークの端末からも回答できるようにする。通信は暗号化されない
+    /// Let other devices on the same network answer too; not encrypted
     #[arg(
         long,
         value_name = "IP",
@@ -66,53 +68,138 @@ struct Cli {
     )]
     lan: Option<Ipv4Addr>,
 
-    /// 登録したネットワークでも、この PC からだけ回答できるようにする
+    /// Accept answers only from this computer, even on a trusted network
     #[arg(long, requires = "wait", conflicts_with = "lan")]
     no_lan: bool,
+
+    /// Language of the page and messages (default: from AIZU_LANG or your locale)
+    #[arg(long, global = true, value_enum)]
+    lang: Option<Lang>,
+}
+
+fn command(lang: Lang) -> clap::Command {
+    let command = Cli::command();
+    if lang == Lang::En {
+        return command;
+    }
+    command
+        .about("マークダウンをブラウザで読み、AI エージェントに合図を返すツール")
+        .mut_arg("file", |a| a.help("対象のマークダウンファイル"))
+        .mut_arg("output", |a| a.help("出力先（省略時は /tmp に出力）"))
+        .mut_arg("no_open", |a| a.help("ブラウザを自動で開かない"))
+        .mut_arg("wait", |a| {
+            a.help("ブラウザで回答されるまで待ち、結果を標準出力に出す")
+        })
+        .mut_arg("json", |a| a.help("結果を1行のJSONで出す"))
+        .mut_arg("lan", |a| {
+            a.help("同じネットワークの端末からも回答できるようにする。通信は暗号化されない")
+        })
+        .mut_arg("no_lan", |a| {
+            a.help("登録したネットワークでも、この PC からだけ回答できるようにする")
+        })
+        .mut_arg("choices", |a| {
+            a.value_name("ID=ラベル")
+                .help("回答の選択肢（複数指定可。省略時は「承認する」「修正を依頼する」）")
+        })
+        .mut_arg("timeout", |a| {
+            a.value_name("時間")
+                .help("待つ時間の上限（例: 90s、30m、2h。省略時は無期限、--lan では30m）")
+        })
+        .mut_arg("lang", |a| {
+            a.help("画面とメッセージの言語（省略時は AIZU_LANG かシステムの設定に従う）")
+        })
+        .mut_subcommand("lan", |lan| {
+            lan.about("--wait のときに自動で LAN に公開するネットワークを管理する")
+                .mut_subcommand("trust", |c| c.about("現在のネットワークを登録する"))
+                .mut_subcommand("status", |c| {
+                    c.about("現在のネットワークが登録済みかを表示する")
+                })
+                .mut_subcommand("forget", |c| {
+                    c.about("現在のネットワークの登録を解除する")
+                        .mut_arg("all", |a| a.help("すべての登録を解除する"))
+                })
+        })
+}
+
+/// ヘルプや引数の誤りも同じ言語で出すため、clap が読む前に `--lang` を探す
+fn lang_flag() -> Option<String> {
+    let mut args = std::env::args_os()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .map(|arg| arg.to_string_lossy().into_owned());
+    while let Some(arg) = args.next() {
+        if arg == "--lang" {
+            return args.next();
+        }
+        if let Some(value) = arg.strip_prefix("--lang=") {
+            return Some(value.to_string());
+        }
+    }
+    None
 }
 
 #[derive(Subcommand)]
 enum TopCommand {
-    /// --wait のときに自動で LAN に公開するネットワークを管理する
+    /// Manage the networks where --wait also opens to the LAN
     #[command(subcommand)]
     Lan(LanCommand),
 }
 
 #[derive(Subcommand)]
 enum LanCommand {
-    /// 現在のネットワークを登録する
+    /// Trust the current network
     Trust,
-    /// 現在のネットワークが登録済みかを表示する
+    /// Show whether the current network is trusted
     Status,
-    /// 現在のネットワークの登録を解除する
+    /// Forget the current network
     Forget {
-        /// すべての登録を解除する
+        /// Forget every trusted network
         #[arg(long)]
         all: bool,
     },
 }
 
 fn main() -> Result<ExitCode> {
-    let cli = Cli::parse();
+    lang::init(lang_flag().as_deref());
+    let matches = command(lang::current()).get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
     if let Some(TopCommand::Lan(command)) = cli.command {
         return manage_lan(command);
     }
     if let Some(id) = wait::duplicate_id(&cli.choices) {
-        Cli::command()
+        command(lang::current())
             .error(
                 ErrorKind::ValueValidation,
-                format!("--choice の ID が重複しています: {id}"),
+                t!(
+                    "--choice の ID が重複しています: {id}",
+                    "The same --choice ID is used twice: {id}"
+                ),
             )
             .exit();
     }
 
-    let file = cli.file.as_deref().context("ファイルを指定してください")?;
-    let file_path = file
-        .canonicalize()
-        .with_context(|| format!("ファイルが見つかりません: {}", file.display()))?;
+    let file = cli
+        .file
+        .as_deref()
+        .with_context(|| t!("ファイルを指定してください", "Specify a file"))?;
+    let file_path = file.canonicalize().with_context(|| {
+        format!(
+            "{}: {}",
+            t!("ファイルが見つかりません", "File not found"),
+            file.display()
+        )
+    })?;
 
-    let markdown = std::fs::read_to_string(&file_path)
-        .with_context(|| format!("ファイルの読み込みに失敗しました: {}", file_path.display()))?;
+    let markdown = std::fs::read_to_string(&file_path).with_context(|| {
+        format!(
+            "{}: {}",
+            t!(
+                "ファイルの読み込みに失敗しました",
+                "Could not read the file"
+            ),
+            file_path.display()
+        )
+    })?;
 
     if cli.wait {
         return wait_for_answer(cli, &file_path, &markdown);
@@ -120,15 +207,24 @@ fn main() -> Result<ExitCode> {
 
     let html = page::build_html(&file_path, &markdown, None)?;
     let output_path = resolve_output_path(&cli.output, page::file_name(&file_path))?;
-    std::fs::write(&output_path, &html)
-        .with_context(|| format!("HTMLの書き込みに失敗しました: {}", output_path.display()))?;
+    std::fs::write(&output_path, &html).with_context(|| {
+        format!(
+            "{}: {}",
+            t!("HTMLの書き込みに失敗しました", "Could not write the HTML"),
+            output_path.display()
+        )
+    })?;
 
-    eprintln!("生成しました: {}", output_path.display());
+    eprintln!(
+        "{}: {}",
+        t!("生成しました", "Created"),
+        output_path.display()
+    );
 
     if !cli.no_open {
         browser_command(output_path.as_os_str())
             .spawn()
-            .context("ブラウザを開けませんでした")?;
+            .with_context(|| t!("ブラウザを開けませんでした", "Could not open the browser"))?;
     }
 
     Ok(ExitCode::SUCCESS)
@@ -157,10 +253,20 @@ fn open_trusted_lan(server: &mut Server) {
     match server.open_lan(Lan::trusted(network)) {
         Ok(()) => {
             eprintln!(
-                "登録したネットワーク（{name}）なので、LAN にも公開します（止めるには --no-lan）"
+                "{}",
+                t!(
+                    "登録したネットワーク（{name}）なので、LAN にも公開します（止めるには --no-lan）",
+                    "Also opening to the LAN, because this network ({name}) is trusted (use --no-lan to prevent this)"
+                )
             )
         }
-        Err(error) => eprintln!("LAN には公開できませんでした: {error:#}"),
+        Err(error) => eprintln!(
+            "{}",
+            t!(
+                "LAN には公開できませんでした: {error:#}",
+                "Could not open to the LAN: {error:#}"
+            )
+        ),
     }
 }
 
@@ -172,7 +278,11 @@ fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCod
     };
     let mut server = Server::bind()?;
     // 標準エラー出力の最初の行は、手元用の URL のままにする
-    eprintln!("回答を待っています: {}", server.url());
+    eprintln!(
+        "{}: {}",
+        t!("回答を待っています", "Waiting for your signal"),
+        server.url()
+    );
     let mut timeout = cli.timeout;
     if let Some(ip) = cli.lan {
         server.open_lan(Lan::chosen(ip))?;
@@ -182,9 +292,19 @@ fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCod
         open_trusted_lan(&mut server);
     }
     if let Some(lan_url) = server.lan_url() {
-        eprintln!("同じネットワークの端末から: {lan_url}");
         eprintln!(
-            "注意: 通信は暗号化されません。公共の Wi-Fi では、文書と回答を盗み見られるおそれがあります"
+            "{}",
+            t!(
+                "同じネットワークの端末から: {lan_url}",
+                "From another device on this network: {lan_url}"
+            )
+        );
+        eprintln!(
+            "{}",
+            t!(
+                "注意: 通信は暗号化されません。公共の Wi-Fi では、文書と回答を盗み見られるおそれがあります",
+                "Warning: the connection is not encrypted. On public Wi-Fi, others may be able to see the document and your answer"
+            )
         );
     }
     let html = page::build_html(
@@ -219,9 +339,11 @@ fn print_outcome(outcome: &Outcome, choices: &[Choice], json: bool) -> Result<()
     } else if let Some(text) = wait::format_text(outcome, choices) {
         stdout.write_all(text.as_bytes())?;
     } else {
-        eprintln!("回答はありませんでした");
+        eprintln!("{}", t!("回答はありませんでした", "No answer was given"));
     }
-    stdout.flush().context("結果を出力できませんでした")
+    stdout
+        .flush()
+        .with_context(|| t!("結果を出力できませんでした", "Could not output the result"))
 }
 
 /// ブラウザを開けなくても、表示済みの URL から回答できるので待ち続ける
@@ -234,7 +356,13 @@ fn open_url(url: String) {
             .status()
             .is_ok_and(|status| status.success());
         if !opened {
-            eprintln!("ブラウザを開けませんでした。上の URL を開いてください");
+            eprintln!(
+                "{}",
+                t!(
+                    "ブラウザを開けませんでした。上の URL を開いてください",
+                    "Could not open the browser. Open the URL above"
+                )
+            );
         }
     });
 }
@@ -279,4 +407,27 @@ fn browser_command(target: &OsStr) -> Command {
     let mut command = Command::new("xdg-open");
     command.arg(target);
     command
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_japanese(command: &clap::Command) {
+        let name = command.get_name();
+        assert!(
+            !command.get_about().unwrap().to_string().is_ascii(),
+            "{name}"
+        );
+        for arg in command.get_arguments() {
+            let help = arg.get_help().unwrap().to_string();
+            assert!(!help.is_ascii(), "{name} {}", arg.get_id());
+        }
+        command.get_subcommands().for_each(assert_japanese);
+    }
+
+    #[test]
+    fn every_help_text_has_a_japanese_version() {
+        assert_japanese(&command(Lang::Ja));
+    }
 }
