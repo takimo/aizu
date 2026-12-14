@@ -33,7 +33,8 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                         html.push_str(&format!(r#"<pre data-line="{line}"><code>"#));
                     } else {
                         html.push_str(&format!(
-                            r#"<pre data-line="{line}"><code class="language-{lang}">"#
+                            r#"<pre data-line="{line}"><code class="language-{}">"#,
+                            escape_html(lang)
                         ));
                     }
                 }
@@ -66,6 +67,9 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                             escape_html(dest_url),
                             escape_html(title)
                         ));
+                    } else if !is_safe_link(dest_url) {
+                        // 閉じタグと対応させるため a 要素は残し、href だけ出さない
+                        html.push_str(&format!(r#"<a title="{}">"#, escape_html(title)));
                     } else {
                         html.push_str(&format!(
                             r#"<a href="{}" title="{}">"#,
@@ -114,11 +118,7 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                 _ => {}
             },
             Event::Text(text) => {
-                if in_mermaid {
-                    html.push_str(text);
-                } else {
-                    html.push_str(&escape_html(text));
-                }
+                html.push_str(&escape_html(text));
             }
             Event::TaskListMarker(checked) => {
                 if *checked {
@@ -163,6 +163,23 @@ pub(crate) fn heading_tag(level: HeadingLevel) -> &'static str {
         HeadingLevel::H4 => "h4",
         HeadingLevel::H5 => "h5",
         HeadingLevel::H6 => "h6",
+    }
+}
+
+/// リンク先として出力してよいURLかを返す（javascript: などを文書に書かせない）
+pub(crate) fn is_safe_link(url: &str) -> bool {
+    // ブラウザはURL中の制御文字や前後の空白を無視するので、取り除いてから判定する
+    let url: String = url
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect();
+    match url.find([':', '/', '?', '#']) {
+        Some(i) if url[i..].starts_with(':') => matches!(
+            url[..i].to_ascii_lowercase().as_str(),
+            "http" | "https" | "mailto"
+        ),
+        // スキームのない相対パスやページ内リンク
+        _ => true,
     }
 }
 
@@ -290,8 +307,53 @@ mod tests {
     fn render_mermaid_block() {
         let html = render_with_line_numbers("```mermaid\ngraph TD\n```");
         assert!(html.contains(r#"class="mermaid""#));
-        // mermaidブロック内はエスケープせずそのまま出力される
         assert!(html.contains("graph TD"));
+    }
+
+    #[test]
+    fn render_mermaid_escapes_html() {
+        let html = render_with_line_numbers("```mermaid\n</pre><script>x()</script>\n```");
+        assert!(!html.contains("<script>"));
+        assert!(html.contains("&lt;script&gt;"));
+    }
+
+    #[test]
+    fn render_codeblock_language_is_escaped() {
+        let html = render_with_line_numbers("```a\"><script>x()</script>\ncode\n```");
+        assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn render_unsafe_link_has_no_href() {
+        let html = render_with_line_numbers("[x](javascript:alert)");
+        assert_eq!(html, r#"<p data-line="1"><a title="">x</a></p>"#);
+    }
+
+    #[test]
+    fn is_safe_link_by_scheme() {
+        for url in [
+            "https://example.com",
+            "HTTP://example.com",
+            "mailto:a@example.com",
+            "./other.md",
+            "dir/a:b.md",
+            "#見出し",
+            "?q=a:b",
+            "",
+        ] {
+            assert!(is_safe_link(url), "{url}");
+        }
+        for url in [
+            "javascript:x()",
+            "JavaScript:x()",
+            " javascript:x()",
+            "java\nscript:x()",
+            "\u{1}javascript:x()",
+            "data:text/html,x",
+            "vbscript:x",
+        ] {
+            assert!(!is_safe_link(url), "{url:?}");
+        }
     }
 
     #[test]
