@@ -358,6 +358,60 @@ body {
   color: #555;
 }
 .mermaid-toggle:hover { background: #f5f5f5; }
+{%- if wait %}
+
+/* 回答パネル */
+/* 待機中の主役は回答ボタンなので、コピーは控えめにする */
+#copy-btn, #copy-btn:hover { background: #fff; color: #555; border: 1px solid #ddd; font-weight: 400; }
+#copy-btn:disabled { background: #fff; color: #bbb; }
+#answer-panel {
+  padding: 12px 16px;
+  background: #fff;
+  border-top: 1px solid #e0e0e0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+  max-height: 60%;
+  overflow-y: auto;
+}
+#answer-panel label { font-size: 12px; font-weight: 600; color: #555; }
+#answer-comment {
+  width: 100%;
+  height: 72px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  padding: 8px;
+  font-size: 13px;
+  font-family: inherit;
+  resize: vertical;
+}
+#answer-comment:focus { outline: none; border-color: #1a73e8; }
+#answer-panel button {
+  border: 1px solid #1a73e8;
+  border-radius: 6px;
+  background: #fff;
+  color: #1a73e8;
+  padding: 8px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+#answer-panel button:hover { background: #e8f0fe; }
+#answer-panel button:disabled { opacity: 0.5; cursor: default; }
+#answer-panel #answer-dismiss {
+  border-color: transparent;
+  color: #666;
+  font-size: 12px;
+  font-weight: 400;
+  padding: 4px;
+}
+#answer-status { font-size: 12px; color: #1a1a1a; }
+#answer-status:empty { display: none; }
+#answer-status.error { color: #d93025; }
+body.answered #floating-btn, body.answered #comment-popup { display: none !important; }
+{%- endif %}
 </style>
 </head>
 <body>
@@ -384,6 +438,17 @@ body {
       <span id="copy-status">コピーしました</span>
       <span id="prompt-preview"></span>
     </div>
+    {%- if wait %}
+    <div id="answer-panel">
+      <label for="answer-comment">全体へのコメント（任意）</label>
+      <textarea id="answer-comment"></textarea>
+      {%- for choice in wait.choices %}
+      <button type="button" data-action="{{ choice.id | e }}">{{ choice.label | e }}</button>
+      {%- endfor %}
+      <button type="button" id="answer-dismiss">回答せずに閉じる</button>
+      <div id="answer-status" role="status"></div>
+    </div>
+    {%- endif %}
   </div>
 </div>
 
@@ -400,9 +465,9 @@ body {
   </div>
 </div>
 
-<script>{{ hljs_js | safe }}</script>
-<script>{{ mermaid_js | safe }}</script>
-<script>
+<script{% if wait %} nonce="{{ wait.nonce }}"{% endif %}>{{ hljs_js | safe }}</script>
+<script{% if wait %} nonce="{{ wait.nonce }}"{% endif %}>{{ mermaid_js | safe }}</script>
+<script{% if wait %} nonce="{{ wait.nonce }}"{% endif %}>
 const FILE_PATH = {{ file_path | tojson }};
 
 // --- コメントデータ ---
@@ -807,5 +872,90 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
   });
 })();
 </script>
+{%- if wait %}
+<script nonce="{{ wait.nonce }}">
+(() => {
+  const DRAFT_KEY = `aizu-draft:${location.pathname}`;
+  const commentEl = document.getElementById('answer-comment');
+  const statusEl = document.getElementById('answer-status');
+  const buttons = document.querySelectorAll('#answer-panel button');
+  let sent = false;
+
+  function showStatus(message, isError) {
+    statusEl.textContent = message;
+    statusEl.className = isError ? 'error' : '';
+  }
+
+  function annotations() {
+    return [...comments]
+      .sort((a, b) => a.lineStart - b.lineStart)
+      .map(c => ({ line_start: c.lineStart, line_end: c.lineEnd, quote: c.quote, text: c.text }));
+  }
+
+  // 再読み込みしても入力が消えないようにする（本文のハイライトは戻らない）
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(DRAFT_KEY));
+    if (draft) {
+      commentEl.value = draft.comment;
+      comments = draft.annotations.map(a => ({
+        id: nextId++, lineStart: a.line_start, lineEnd: a.line_end,
+        quote: a.quote, text: a.text, highlightEl: null,
+      }));
+      renderComments();
+      updateCopyBtn();
+    }
+  } catch { /* 保存できない環境では復元しない */ }
+
+  addEventListener('pagehide', () => {
+    try {
+      if (sent) sessionStorage.removeItem(DRAFT_KEY);
+      else sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ comment: commentEl.value, annotations: annotations() }));
+    } catch { /* 同上 */ }
+  });
+
+  addEventListener('beforeunload', (e) => {
+    if (!sent && (comments.length || commentEl.value.trim())) e.preventDefault();
+  });
+
+  async function send(body) {
+    buttons.forEach(b => { b.disabled = true; });
+    showStatus('送信しています…', false);
+    let message;
+    try {
+      const res = await fetch(`${location.pathname}/answer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (res.ok) {
+        sent = true;
+        document.body.classList.add('answered');
+        document.getElementById('comment-list').inert = true;
+        commentEl.disabled = true;
+        showStatus('合図を送りました。このタブは閉じて構いません。', false);
+        return;
+      }
+      message = `送信できませんでした: ${await res.text()}`;
+    } catch {
+      message = 'aizu に接続できません。回答済みか、終了した可能性があります。内容は「プロンプトをコピー」で取り出せます。';
+    }
+    showStatus(message, true);
+    buttons.forEach(b => { b.disabled = false; });
+  }
+
+  document.querySelectorAll('#answer-panel button[data-action]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      // 書きかけの指摘を黙って捨てない
+      if (editingId !== null || (popup.style.display === 'block' && popupTextarea.value.trim())) {
+        showStatus('入力途中のコメントがあります。追加するか取り消してから回答してください。', true);
+        return;
+      }
+      send({ kind: 'answer', action: btn.dataset.action, comment: commentEl.value.trim(), annotations: annotations() });
+    });
+  });
+  document.getElementById('answer-dismiss').addEventListener('click', () => send({ kind: 'dismiss' }));
+})();
+</script>
+{%- endif %}
 </body>
 </html>
