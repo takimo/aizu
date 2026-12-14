@@ -2,15 +2,16 @@
 
 use std::collections::HashSet;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Shutdown, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+use crate::network;
 use crate::page::Choice;
 
 const MAX_HEAD: usize = 16 * 1024;
@@ -21,6 +22,10 @@ const IO_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONNECTIONS: usize = 64;
 /// LAN 側で、トークンをこの回数まちがえられたら LAN の受け口を閉じる
 const MAX_WRONG_TOKENS: usize = 5;
+/// LAN 側に接続がなくても、この間隔でネットワークが変わっていないかを確かめる
+const NETWORK_CHECK_INTERVAL: Duration = Duration::from_secs(3);
+/// 接続が続いたときに、ネットワークの確認結果を使い回す時間
+const NETWORK_CHECK_REUSE: Duration = Duration::from_secs(1);
 /// `--lan` で `--timeout` を省略したときの上限
 pub const LAN_DEFAULT_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
@@ -119,15 +124,34 @@ struct LanGuard {
     own_ip: IpAddr,
     wrong_tokens: AtomicUsize,
     device: Mutex<Option<IpAddr>>,
+    same_network: Box<dyn Fn() -> bool + Send + Sync>,
+    /// 最後に同じネットワークだと確かめた時刻。スリープ中も進む時計で測る
+    confirmed_at: Mutex<Option<SystemTime>>,
 }
 
 impl LanGuard {
-    fn new(own_ip: Ipv4Addr) -> Self {
+    fn new(own_ip: Ipv4Addr, same_network: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self {
             own_ip: own_ip.into(),
             wrong_tokens: AtomicUsize::new(0),
             device: Mutex::new(None),
+            same_network: Box::new(same_network),
+            confirmed_at: Mutex::new(None),
         }
+    }
+
+    /// 公開を始めたときのネットワークにいるか。接続が殺到しても、確認は1件ずつしか走らない
+    fn on_same_network(&self) -> bool {
+        let mut confirmed_at = self.confirmed_at.lock().unwrap_or_else(|e| e.into_inner());
+        let recent = confirmed_at
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|elapsed| elapsed < NETWORK_CHECK_REUSE);
+        if recent {
+            return true;
+        }
+        let same = (self.same_network)();
+        *confirmed_at = same.then(SystemTime::now);
+        same
     }
 
     /// 上限に達したちょうどその1回だけ true を返す
@@ -166,7 +190,7 @@ impl Server {
         Ok(Self {
             local: Endpoint::bind(Ipv4Addr::LOCALHOST, None)?,
             lan: lan
-                .map(|ip| Endpoint::bind(ip, Some(LanGuard::new(ip))))
+                .map(|ip| Endpoint::bind(ip, Some(LanGuard::new(ip, network::watch(ip)))))
                 .transpose()?,
             nonce: random_hex()?,
         })
@@ -203,8 +227,13 @@ impl Server {
         });
 
         for (listener, endpoint) in [Some(self.local), self.lan].into_iter().flatten() {
+            let endpoint = Arc::new(endpoint);
+            if endpoint.lan.is_some() {
+                let (endpoint, shared) = (Arc::clone(&endpoint), Arc::clone(&shared));
+                thread::spawn(move || watch_network(&endpoint, &shared));
+            }
             let shared = Arc::clone(&shared);
-            thread::spawn(move || serve(listener, Arc::new(endpoint), shared));
+            thread::spawn(move || serve(listener, endpoint, shared));
         }
 
         let received = match timeout {
@@ -258,18 +287,45 @@ fn serve(listener: TcpListener, endpoint: Arc<Endpoint>, shared: Arc<Shared>) {
     }
 }
 
+/// 持ち運んで別のネットワークに移ったら、LAN の受け口を閉じる
+fn watch_network(endpoint: &Endpoint, shared: &Shared) {
+    while !endpoint.closed.load(Ordering::SeqCst) {
+        close_lan_if_moved(endpoint, shared);
+        thread::sleep(NETWORK_CHECK_INTERVAL);
+    }
+}
+
+fn close_lan_if_moved(endpoint: &Endpoint, shared: &Shared) {
+    if let Some(lan) = &endpoint.lan
+        && !lan.on_same_network()
+    {
+        close_lan(
+            endpoint,
+            shared,
+            "ネットワークが変わったか、確認できなくなった",
+        );
+    }
+}
+
 /// LAN の受け口だけを閉じる。プロセスごと止めると、同じネットワークの
 /// 誰でも待機を中断できてしまうため、手元の受け口は残す
-fn close_lan(endpoint: &Endpoint, shared: &Shared) {
-    endpoint.closed.store(true, Ordering::SeqCst);
-    // 待ち受け中のスレッドを起こし、ポートを閉じさせる
-    let _ = TcpStream::connect(&endpoint.host);
-    let answered = shared.answered.lock().unwrap_or_else(|e| e.into_inner());
-    // 回答後に書くと、結果が最後の行でなくなる
-    if !*answered {
-        eprintln!(
-            "まちがったトークンで{MAX_WRONG_TOKENS}回アクセスされたため、LAN からの受け付けを終了しました。この PC からは引き続き回答できます"
-        );
+fn close_lan(endpoint: &Endpoint, shared: &Shared, reason: &str) {
+    if endpoint.closed.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    {
+        let answered = shared.answered.lock().unwrap_or_else(|e| e.into_inner());
+        // 回答後に書くと、結果が最後の行でなくなる
+        if !*answered {
+            eprintln!(
+                "{reason}ため、LAN からの受け付けを終了しました。この PC からは引き続き回答できます"
+            );
+        }
+    }
+    // 待ち受け中のスレッドを起こし、ポートを閉じさせる。アドレスがもうなければ
+    // 届かないが、次に接続が来ても何も返さずに閉じる
+    if let Ok(address) = endpoint.host.parse::<SocketAddr>() {
+        let _ = TcpStream::connect_timeout(&address, Duration::from_secs(1));
     }
 }
 
@@ -352,6 +408,7 @@ fn authorize<'a>(
     shared: &Shared,
     head: &'a Head,
 ) -> std::result::Result<Option<&'a str>, Response> {
+    close_lan_if_moved(endpoint, shared);
     if endpoint.closed.load(Ordering::SeqCst) {
         return Err(not_found());
     }
@@ -369,7 +426,8 @@ fn authorize<'a>(
             && is_guess
             && lan.record_wrong_token()
         {
-            close_lan(endpoint, shared);
+            let reason = format!("まちがったトークンで{MAX_WRONG_TOKENS}回アクセスされた");
+            close_lan(endpoint, shared, &reason);
         }
         return Err(not_found());
     }
@@ -618,7 +676,7 @@ fn is_lan_ip(ip: Ipv4Addr) -> bool {
 /// `--lan` の値を読む。空なら自動で選ぶ
 pub fn parse_lan(arg: &str) -> std::result::Result<Ipv4Addr, String> {
     let ip = if arg.is_empty() {
-        default_route_ip().ok_or(
+        network::default_route_ip().ok_or(
             "LAN の IP アドレスが見つかりません。--lan=192.168.0.10 のように指定してください",
         )?
     } else {
@@ -629,16 +687,6 @@ pub fn parse_lan(arg: &str) -> std::result::Result<Ipv4Addr, String> {
         Ok(ip)
     } else {
         Err(format!("{ip} はプライベートアドレスではないため使えません"))
-    }
-}
-
-/// 外向きの通信に使われるアドレス。UDP の connect は宛先を決めるだけで、何も送信しない
-fn default_route_ip() -> Option<Ipv4Addr> {
-    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
-    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
-    match socket.local_addr().ok()?.ip() {
-        IpAddr::V4(ip) => Some(ip),
-        IpAddr::V6(_) => None,
     }
 }
 
@@ -790,12 +838,49 @@ mod tests {
         let own = Ipv4Addr::new(192, 168, 0, 80);
         let phone = IpAddr::from([192, 168, 0, 5]);
         let other = IpAddr::from([192, 168, 0, 6]);
-        let guard = LanGuard::new(own);
+        let guard = LanGuard::new(own, || true);
         assert!(guard.admits(own.into()));
         assert!(guard.admits(phone));
         assert!(!guard.admits(other));
         assert!(guard.admits(phone));
         assert!(guard.admits(own.into()));
+    }
+
+    #[test]
+    fn lan_closes_when_the_network_changes_but_local_keeps_serving() {
+        let same = Arc::new(AtomicBool::new(true));
+        let guard = LanGuard::new(Ipv4Addr::LOCALHOST, {
+            let same = Arc::clone(&same);
+            move || same.load(Ordering::SeqCst)
+        });
+        let server = Server {
+            local: Endpoint::bind(Ipv4Addr::LOCALHOST, None).unwrap(),
+            lan: Some(Endpoint::bind(Ipv4Addr::LOCALHOST, Some(guard)).unwrap()),
+            nonce: random_hex().unwrap(),
+        };
+        let (local, lan) = (server.url(), server.lan_url().unwrap());
+        let get = |url: &str| {
+            let (host, token) = url.strip_prefix("http://")?.split_once('/')?;
+            let mut stream = TcpStream::connect(host).ok()?;
+            write!(stream, "GET /{token} HTTP/1.1\r\nHost: {host}\r\n\r\n").ok()?;
+            let mut response = String::new();
+            stream.read_to_string(&mut response).ok()?;
+            Some(response)
+        };
+        thread::spawn(move || {
+            server.wait("文書".to_string(), default_choices(), None, |_| Ok(()))
+        });
+
+        assert!(get(&lan).unwrap().contains("文書"));
+        same.store(false, Ordering::SeqCst);
+        thread::sleep(NETWORK_CHECK_REUSE);
+        // 定期の確認を待たず、接続が来た時点で文書を返さない
+        assert!(!get(&lan).unwrap_or_default().contains("文書"));
+        // 元のネットワークに戻っても再開しない
+        same.store(true, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(get(&lan), None);
+        assert!(get(&local).unwrap().contains("文書"));
     }
 
     #[test]
