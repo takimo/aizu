@@ -6,20 +6,29 @@ use std::process::{Command, ExitCode, Stdio};
 use std::thread;
 use std::time::Duration;
 
+use aizu::network::Lan;
 use aizu::page::{self, Choice, WaitPage};
+use aizu::trust;
 use aizu::wait::{self, Outcome, Server, Status};
 use anyhow::{Context, Result};
 use clap::error::ErrorKind;
-use clap::{CommandFactory, Parser};
+use clap::{CommandFactory, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(
     name = "aizu",
-    about = "マークダウンをHTMLで表示してコメントを付けるツール"
+    about = "マークダウンをHTMLで表示してコメントを付けるツール",
+    args_conflicts_with_subcommands = true,
+    subcommand_negates_reqs = true,
+    disable_help_subcommand = true
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<TopCommand>,
+
     /// 対象のマークダウンファイル
-    file: PathBuf,
+    #[arg(required = true)]
+    file: Option<PathBuf>,
 
     /// 出力先（省略時は /tmp に出力）
     #[arg(short, long)]
@@ -56,10 +65,38 @@ struct Cli {
         value_parser = wait::parse_lan
     )]
     lan: Option<Ipv4Addr>,
+
+    /// 登録したネットワークでも、この PC からだけ回答できるようにする
+    #[arg(long, requires = "wait", conflicts_with = "lan")]
+    no_lan: bool,
+}
+
+#[derive(Subcommand)]
+enum TopCommand {
+    /// --wait のときに自動で LAN に公開するネットワークを管理する
+    #[command(subcommand)]
+    Lan(LanCommand),
+}
+
+#[derive(Subcommand)]
+enum LanCommand {
+    /// 現在のネットワークを登録する
+    Trust,
+    /// 現在のネットワークが登録済みかを表示する
+    Status,
+    /// 現在のネットワークの登録を解除する
+    Forget {
+        /// すべての登録を解除する
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 fn main() -> Result<ExitCode> {
     let cli = Cli::parse();
+    if let Some(TopCommand::Lan(command)) = cli.command {
+        return manage_lan(command);
+    }
     if let Some(id) = wait::duplicate_id(&cli.choices) {
         Cli::command()
             .error(
@@ -69,10 +106,10 @@ fn main() -> Result<ExitCode> {
             .exit();
     }
 
-    let file_path = cli
-        .file
+    let file = cli.file.as_deref().context("ファイルを指定してください")?;
+    let file_path = file
         .canonicalize()
-        .with_context(|| format!("ファイルが見つかりません: {}", cli.file.display()))?;
+        .with_context(|| format!("ファイルが見つかりません: {}", file.display()))?;
 
     let markdown = std::fs::read_to_string(&file_path)
         .with_context(|| format!("ファイルの読み込みに失敗しました: {}", file_path.display()))?;
@@ -97,13 +134,59 @@ fn main() -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn manage_lan(command: LanCommand) -> Result<ExitCode> {
+    match command {
+        LanCommand::Trust => {
+            if !trust::trust()? {
+                return Ok(ExitCode::FAILURE);
+            }
+        }
+        LanCommand::Status => trust::status()?,
+        LanCommand::Forget { all } => trust::forget(all)?,
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// 登録したネットワークにいれば LAN にも公開する。人がその場で頼んだわけではないので、
+/// 公開できなくても、手元での回答待ちは続ける
+fn open_trusted_lan(server: &mut Server) {
+    let Some(network) = trust::current_trusted() else {
+        return;
+    };
+    let name = network.ssid.clone().unwrap_or_default();
+    match server.open_lan(Lan::trusted(network)) {
+        Ok(()) => {
+            eprintln!(
+                "登録したネットワーク（{name}）なので、LAN にも公開します（止めるには --no-lan）"
+            )
+        }
+        Err(error) => eprintln!("LAN には公開できませんでした: {error:#}"),
+    }
+}
+
 fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCode> {
     let choices = if cli.choices.is_empty() {
         wait::default_choices()
     } else {
         cli.choices
     };
-    let server = Server::bind(cli.lan)?;
+    let mut server = Server::bind()?;
+    // 標準エラー出力の最初の行は、手元用の URL のままにする
+    eprintln!("回答を待っています: {}", server.url());
+    let mut timeout = cli.timeout;
+    if let Some(ip) = cli.lan {
+        server.open_lan(Lan::chosen(ip))?;
+        timeout = timeout.or(Some(wait::LAN_DEFAULT_TIMEOUT));
+    } else if !cli.no_lan {
+        // 登録した場所にいるだけで待つ時間が短くならないよう、上限は付けない
+        open_trusted_lan(&mut server);
+    }
+    if let Some(lan_url) = server.lan_url() {
+        eprintln!("同じネットワークの端末から: {lan_url}");
+        eprintln!(
+            "注意: 通信は暗号化されません。公共の Wi-Fi では、文書と回答を盗み見られるおそれがあります"
+        );
+    }
     let html = page::build_html(
         file_path,
         markdown,
@@ -113,18 +196,8 @@ fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCod
         }),
     )?;
 
-    let url = server.url();
-    eprintln!("回答を待っています: {url}");
-    let mut timeout = cli.timeout;
-    if let Some(lan_url) = server.lan_url() {
-        timeout = timeout.or(Some(wait::LAN_DEFAULT_TIMEOUT));
-        eprintln!("同じネットワークの端末から: {lan_url}");
-        eprintln!(
-            "注意: 通信は暗号化されません。公共の Wi-Fi では、文書と回答を盗み見られるおそれがあります"
-        );
-    }
     if !cli.no_open {
-        open_url(url);
+        open_url(server.url());
     }
 
     let status = server.wait(html, choices.clone(), timeout, |outcome| {

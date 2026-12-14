@@ -24,7 +24,14 @@ fn read_url(stderr: &mut impl BufRead) -> (String, String) {
 fn aizu(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_aizu"));
     command.arg("tests/fixtures/basic.md").args(args);
+    isolate(&mut command);
     command
+}
+
+/// 開発者が登録したネットワークに、テストの結果が左右されないようにする
+fn isolate(command: &mut Command) {
+    let config = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-config");
+    command.env("XDG_CONFIG_HOME", config);
 }
 
 impl Session {
@@ -343,9 +350,25 @@ fn invalid_arguments_exit_with_2() {
         &["--lan"],
         &["--wait", "--lan=8.8.8.8"],
         &["--wait", "--lan=0.0.0.0"],
+        &["--no-lan"],
+        &["--wait", "--lan", "--no-lan"],
     ] {
         let output = aizu(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty());
     }
+}
+
+#[test]
+fn network_cannot_be_trusted_without_a_terminal() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_aizu"));
+    isolate(&mut command);
+    let output = command
+        .args(["lan", "trust"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let config = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-config");
+    assert!(!std::path::Path::new(config).exists());
 }

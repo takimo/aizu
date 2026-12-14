@@ -13,6 +13,39 @@ pub struct Network {
     pub ip: Ipv4Addr,
     pub router_mac: String,
     pub ssid: Option<String>,
+    /// パスワードのある Wi-Fi か
+    pub encrypted: bool,
+}
+
+/// LAN に公開するアドレスと、公開を始めるときのネットワーク
+pub struct Lan {
+    pub ip: Ipv4Addr,
+    network: Option<Network>,
+}
+
+impl Lan {
+    /// 人が `--lan` で選んだアドレス。VPN のアドレスや macOS 以外では、ネットワークを特定できない
+    pub fn chosen(ip: Ipv4Addr) -> Self {
+        let network = current().filter(|network| network.ip == ip);
+        Self { ip, network }
+    }
+
+    /// 登録済みだと確かめたネットワーク
+    pub fn trusted(network: Network) -> Self {
+        Self {
+            ip: network.ip,
+            network: Some(network),
+        }
+    }
+
+    /// 公開を始めたときのネットワークに、いまもつながっているか
+    pub fn is_unchanged(&self) -> bool {
+        match &self.network {
+            Some(initial) => current().as_ref() == Some(initial),
+            // 特定できないときは、アドレスの有無だけを見る
+            None => UdpSocket::bind((self.ip, 0)).is_ok(),
+        }
+    }
 }
 
 /// 外向きの通信に使われるアドレス。UDP の connect は宛先を決めるだけで、何も送信しない
@@ -22,16 +55,6 @@ pub fn default_route_ip() -> Option<Ipv4Addr> {
     match socket.local_addr().ok()?.ip() {
         IpAddr::V4(ip) => Some(ip),
         IpAddr::V6(_) => None,
-    }
-}
-
-/// `ip` で公開を始めたときのネットワークに、いまもつながっているかを調べる関数を返す
-pub fn watch(ip: Ipv4Addr) -> impl Fn() -> bool + Send + Sync + 'static {
-    // VPN のアドレスや macOS 以外ではルーターを特定できないので、アドレスの有無だけを見る
-    let initial = current().filter(|network| network.ip == ip);
-    move || match &initial {
-        Some(initial) => current().as_ref() == Some(initial),
-        None => UdpSocket::bind((ip, 0)).is_ok(),
     }
 }
 
@@ -47,6 +70,7 @@ pub fn current() -> Option<Network> {
         ip,
         router_mac: router_mac(gateway)?,
         ssid: parse_ssid(&summary),
+        encrypted: is_encrypted(&summary),
     })
 }
 
@@ -100,8 +124,16 @@ fn parse_mac(arp: &str) -> Option<String> {
 #[cfg(any(target_os = "macos", test))]
 fn parse_ssid(summary: &str) -> Option<String> {
     only_value(summary, "SSID : ")
-        .filter(|ssid| !ssid.is_empty() && *ssid != "<redacted>")
+        .filter(|ssid| {
+            !ssid.is_empty() && *ssid != "<redacted>" && !ssid.contains(char::is_control)
+        })
         .map(str::to_string)
+}
+
+/// WEP や、パスワードなしで使える OWE は含めない
+#[cfg(any(target_os = "macos", test))]
+fn is_encrypted(summary: &str) -> bool {
+    only_value(summary, "Security : ").is_some_and(|security| security.starts_with("WPA"))
 }
 
 #[cfg(test)]
@@ -131,14 +163,30 @@ mod tests {
             "  BSSID : x\n",
             "  SSID : <redacted>\n",
             "  SSID : Home\n  SSID : Cafe\n",
+            "  SSID : Home\u{1b}[2J\n",
         ] {
             assert_eq!(parse_ssid(text), None, "{text}");
         }
     }
 
     #[test]
-    fn watch_notices_a_missing_address() {
-        assert!(watch(Ipv4Addr::LOCALHOST)());
-        assert!(!watch(Ipv4Addr::new(192, 0, 2, 5))());
+    fn only_wpa_counts_as_encrypted() {
+        assert!(is_encrypted("  Security : WPA3_SAE\n"));
+        assert!(is_encrypted("  Security : WPA2_PSK\n"));
+        for text in [
+            "",
+            "  Security : NONE\n",
+            "  Security : WEP\n",
+            "  Security : OWE\n",
+            "  Security : WPA2_PSK\n  Security : NONE\n",
+        ] {
+            assert!(!is_encrypted(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn missing_address_counts_as_changed() {
+        assert!(Lan::chosen(Ipv4Addr::LOCALHOST).is_unchanged());
+        assert!(!Lan::chosen(Ipv4Addr::new(192, 0, 2, 5)).is_unchanged());
     }
 }
