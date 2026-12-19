@@ -754,12 +754,23 @@ function updateFloatingBtn() {
     lineEnd: lines.lineEnd && lines.lineEnd !== lines.lineStart ? lines.lineEnd : null,
     quote: sel.toString().trim().slice(0, 120),
   };
-  const rect = sel.getRangeAt(0).getBoundingClientRect();
-  // 指で選ぶときは、選択のつまみと重ならないよう少し離す
-  const gap = touchSelect ? 28 : 6;
   floatingBtn.style.display = 'block';
-  floatingBtn.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 160)) + window.scrollX + 'px';
-  floatingBtn.style.top = (rect.bottom + window.scrollY + gap) + 'px';
+  if (touchSelect) {
+    // 選択のそばには端末のメニュー（コピーなど）が出て重なるので、
+    // 画面の下、回答欄のすぐ上の真ん中に出す
+    const pane = document.getElementById('comment-pane');
+    const paneTop = pane ? pane.getBoundingClientRect().top : window.innerHeight;
+    const bottom = Math.max(window.innerHeight - Math.min(paneTop, window.innerHeight), 0) + 16;
+    floatingBtn.style.position = 'fixed';
+    floatingBtn.style.top = 'auto';
+    floatingBtn.style.bottom = bottom + 'px';
+    floatingBtn.style.left = '50%';
+    floatingBtn.style.transform = 'translateX(-50%)';
+    return;
+  }
+  const rect = sel.getRangeAt(0).getBoundingClientRect();
+  floatingBtn.style.left = (rect.left + window.scrollX) + 'px';
+  floatingBtn.style.top = (rect.bottom + window.scrollY + 6) + 'px';
 }
 
 document.addEventListener('mouseup', (e) => {
