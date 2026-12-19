@@ -23,5 +23,21 @@
   "send_failed": "送信できませんでした: ",
   "unreachable": "aizu に接続できません。回答済みか、終了した可能性があります。",
   "unreachable_copy": "内容は「プロンプトをコピー」で取り出せます。",
-  "unfinished": "入力途中のコメントがあります。追加するか取り消してから回答してください。"
+  "unfinished": "入力途中のコメントがあります。追加するか取り消してから回答してください。",
+  "answers": "回答",
+  "recommended": "おすすめ",
+  "question_placeholder": "質問や条件、別の案を書く",
+  "overall_title": "全体へのコメント",
+  "overall_placeholder": "論点のほかに伝えたいことを書く",
+  "optional": "任意",
+  "written": "記入あり",
+  "unanswered": "未回答",
+  "undecided": "未決定（返信あり）",
+  "replied": "（返信あり）",
+  "inline_comments": "本文へのコメント",
+  "send": "この内容で合図する",
+  "unanswered_left": "未回答の論点が{n}つあります。",
+  "select_hint": "本文を選択すると、引用つきのコメントを足せます。",
+  "added": "本文へのコメントに追加しました",
+  "prompt_answers": "以下のファイルの論点に回答しました。回答とコメントをもとに進めてください。"
 }

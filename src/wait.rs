@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::network::{self, Lan};
 use crate::page::Choice;
+use crate::question::Question;
 use crate::t;
 
 const MAX_HEAD: usize = 16 * 1024;
@@ -48,14 +49,28 @@ pub enum Status {
     Timeout,
 }
 
+/// 問いへの答え。選ばずに言葉だけで返すこともある
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Answer {
+    pub id: String,
+    pub choice: Option<String>,
+    #[serde(default)]
+    pub text: String,
+}
+
 /// エージェントに返す結果。`--json` ではこのまま1行で出力する
 #[derive(Debug, Serialize)]
 pub struct Outcome {
     pub version: u32,
     pub status: Status,
+    /// 問いのある文書では選択肢を出さないので、常に null
     pub action: Option<String>,
     pub comment: String,
     pub annotations: Vec<Annotation>,
+    /// 問いのある文書でだけ出す。問いの順に並ぶ
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub answers: Vec<Answer>,
 }
 
 impl Outcome {
@@ -66,6 +81,7 @@ impl Outcome {
             action: None,
             comment: String::new(),
             annotations: Vec::new(),
+            answers: Vec::new(),
         }
     }
 }
@@ -75,11 +91,14 @@ impl Outcome {
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Submission {
     Answer {
-        action: String,
+        #[serde(default)]
+        action: Option<String>,
         #[serde(default)]
         comment: String,
         #[serde(default)]
         annotations: Vec<Annotation>,
+        #[serde(default)]
+        answers: Vec<Answer>,
     },
     Dismiss,
 }
@@ -179,6 +198,7 @@ struct Shared {
     html: String,
     csp: String,
     choices: Vec<Choice>,
+    questions: Vec<Question>,
     answered: Mutex<bool>,
     accepted: mpsc::Sender<Accepted>,
 }
@@ -225,6 +245,7 @@ impl Server {
         self,
         html: String,
         choices: Vec<Choice>,
+        questions: Vec<Question>,
         timeout: Option<Duration>,
         deliver: impl FnOnce(&Outcome) -> Result<()>,
     ) -> Result<Status> {
@@ -233,6 +254,7 @@ impl Server {
             csp: content_security_policy(&self.nonce),
             html,
             choices,
+            questions,
             answered: Mutex::new(false),
             accepted: tx,
         });
@@ -539,7 +561,7 @@ fn respond(
                         &t!("読み取れませんでした", "Could not read the answer"),
                     )
                 })?;
-            let outcome = parse_submission(&body, &shared.choices)
+            let outcome = parse_submission(&body, &shared.choices, &shared.questions)
                 .map_err(|e| Response::text("400 Bad Request", &e.to_string()))?;
             accept(shared, outcome, responded)
         }
@@ -581,7 +603,7 @@ fn accept(
     }
 }
 
-fn parse_submission(body: &[u8], choices: &[Choice]) -> Result<Outcome> {
+fn parse_submission(body: &[u8], choices: &[Choice], questions: &[Question]) -> Result<Outcome> {
     let submission = serde_json::from_slice(body).map_err(|_| {
         anyhow!(t!(
             "回答の形式が正しくありません",
@@ -594,22 +616,44 @@ fn parse_submission(body: &[u8], choices: &[Choice]) -> Result<Outcome> {
             action,
             comment,
             annotations,
+            answers,
         } => {
-            if !choices.iter().any(|c| c.id == action) {
+            let valid = if questions.is_empty() {
+                answers.is_empty()
+                    && action
+                        .as_ref()
+                        .is_some_and(|action| choices.iter().any(|c| &c.id == action))
+            } else {
+                action.is_none() && answers_match(&answers, questions)
+            };
+            if !valid {
                 return Err(anyhow!(t!(
-                    "選択肢にない回答です",
-                    "The answer is not one of the choices"
+                    "選択肢にない回答か、答えていない問いがあります",
+                    "The answer is not one of the choices, or a question is unanswered"
                 )));
             }
             Ok(Outcome {
                 version: 1,
                 status: Status::Answered,
-                action: Some(action),
+                action,
                 comment,
                 annotations,
+                answers,
             })
         }
     }
+}
+
+/// すべての問いに、文書の順で1つずつ答えているか。選ぶか言葉で返すかのどちらかは要る
+fn answers_match(answers: &[Answer], questions: &[Question]) -> bool {
+    answers.len() == questions.len()
+        && answers.iter().zip(questions).all(|(answer, question)| {
+            let choice_ok = match &answer.choice {
+                Some(choice) => question.options.iter().any(|o| &o.id == choice),
+                None => !answer.text.trim().is_empty(),
+            };
+            answer.id == question.id && choice_ok
+        })
 }
 
 fn read_until(stream: &mut TcpStream, buf: &mut [u8], deadline: Instant) -> std::io::Result<usize> {
@@ -849,13 +893,46 @@ pub fn parse_timeout(arg: &str) -> std::result::Result<Duration, String> {
 }
 
 /// 人が読むための結果。回答がないときは None
-pub fn format_text(outcome: &Outcome, choices: &[Choice]) -> Option<String> {
-    let action = outcome.action.as_deref()?;
-    let label = choices
-        .iter()
-        .find(|c| c.id == action)
-        .map_or("", |c| c.label.as_str());
-    let mut text = t!("回答: {label} ({action})\n", "Answer: {label} ({action})\n");
+pub fn format_text(
+    outcome: &Outcome,
+    choices: &[Choice],
+    questions: &[Question],
+) -> Option<String> {
+    if outcome.status != Status::Answered {
+        return None;
+    }
+    let mut text = String::new();
+    if let Some(action) = outcome.action.as_deref() {
+        let label = choices
+            .iter()
+            .find(|c| c.id == action)
+            .map_or("", |c| c.label.as_str());
+        text.push_str(&t!(
+            "回答: {label} ({action})\n",
+            "Answer: {label} ({action})\n"
+        ));
+    }
+    for (i, answer) in outcome.answers.iter().enumerate() {
+        let question = questions.iter().find(|q| q.id == answer.id);
+        let title = question.map_or(answer.id.as_str(), |q| q.title.as_str());
+        let id = &answer.id;
+        if i > 0 {
+            text.push('\n');
+        }
+        text.push_str(&format!("[{title}] ({id})\n"));
+        match &answer.choice {
+            Some(choice) => {
+                let label = question
+                    .and_then(|q| q.options.iter().find(|o| &o.id == choice))
+                    .map_or("", |o| o.label.as_str());
+                text.push_str(&format!("→ {label} ({choice})\n"));
+            }
+            None => text.push_str(&t!("→ 未決定\n", "→ Undecided\n")),
+        }
+        for line in answer.text.trim().lines() {
+            text.push_str(&format!("  {line}\n"));
+        }
+    }
     if !outcome.comment.trim().is_empty() {
         text.push_str(&format!(
             "\n{}:\n{}\n",
@@ -968,7 +1045,13 @@ mod tests {
             Some(response)
         };
         thread::spawn(move || {
-            server.wait("文書".to_string(), default_choices(), None, |_| Ok(()))
+            server.wait(
+                "文書".to_string(),
+                default_choices(),
+                Vec::new(),
+                None,
+                |_| Ok(()),
+            )
         });
 
         assert!(get(&lan).unwrap().contains("文書"));

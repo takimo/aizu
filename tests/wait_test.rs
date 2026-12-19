@@ -22,8 +22,12 @@ fn read_url(stderr: &mut impl BufRead) -> (String, String) {
 }
 
 fn aizu(args: &[&str]) -> Command {
+    aizu_on("tests/fixtures/basic.md", args)
+}
+
+fn aizu_on(file: &str, args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_aizu"));
-    command.arg("tests/fixtures/basic.md").args(args);
+    command.arg(file).args(args);
     isolate(&mut command);
     command
 }
@@ -37,7 +41,11 @@ fn isolate(command: &mut Command) {
 
 impl Session {
     fn start(args: &[&str]) -> Self {
-        let mut child = aizu(&["--wait", "--no-open"])
+        Self::start_on("tests/fixtures/basic.md", args)
+    }
+
+    fn start_on(file: &str, args: &[&str]) -> Self {
+        let mut child = aizu_on(file, &["--wait", "--no-open"])
             .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -385,4 +393,102 @@ fn network_cannot_be_trusted_without_a_terminal() {
     assert_eq!(output.status.code(), Some(1));
     let config = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-config");
     assert!(!std::path::Path::new(config).exists());
+}
+
+const QUESTIONS: &str = "tests/fixtures/questions.md";
+
+fn three_answers() -> Value {
+    json!([
+        {"id": "storage", "choice": "redis", "text": ""},
+        {"id": "switch", "choice": null, "text": "利用者を少しずつ移す方向は？"},
+        {"id": "cleanup", "choice": "d90", "text": "月末を挟みたい"}
+    ])
+}
+
+#[test]
+fn answers_to_questions_are_printed_in_json() {
+    let s = Session::start_on(QUESTIONS, &["--json"]);
+    let page = s.get(&s.host, &s.path);
+    assert!(page.contains("Redis に移す"));
+    assert!(
+        !page.contains("data-action="),
+        "問いのある文書に選択肢のボタンは出さない"
+    );
+    assert_status(
+        &s.answer(&json!({"kind": "answer", "comment": "全体", "answers": three_answers()})),
+        200,
+    );
+    let output = s.finish();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        json_line(&output),
+        json!({"version": 1, "status": "answered", "action": null, "comment": "全体",
+               "annotations": [], "answers": three_answers()})
+    );
+}
+
+#[test]
+fn answers_to_questions_are_printed_as_text_by_default() {
+    let s = Session::start_on(QUESTIONS, &[]);
+    s.answer(&json!({"kind": "answer", "answers": three_answers()}));
+    assert_eq!(
+        String::from_utf8(s.finish().stdout).unwrap(),
+        "[論点A: どこに保存するか] (storage)\n→ Redis に移す (redis)\n\n\
+         [論点B: どう切り替えるか] (switch)\n→ 未決定\n  利用者を少しずつ移す方向は？\n\n\
+         [論点C: 古いテーブルをいつ消すか] (cleanup)\n→ 90日後に消す (d90)\n  月末を挟みたい\n"
+    );
+}
+
+#[test]
+fn incomplete_or_unknown_answers_are_rejected_and_do_not_end_the_wait() {
+    let s = Session::start_on(QUESTIONS, &["--json"]);
+    let mut answers = three_answers();
+    let missing = json!([answers[0], answers[1]]);
+    answers[1]["text"] = json!(" ");
+    let empty = answers.clone();
+    let mut answers = three_answers();
+    answers[0]["choice"] = json!("mysql");
+    let unknown = answers;
+    for body in [
+        json!({"kind": "answer", "answers": missing}),
+        json!({"kind": "answer", "answers": empty}),
+        json!({"kind": "answer", "answers": unknown}),
+        json!({"kind": "answer", "action": "approve", "answers": three_answers()}),
+        json!({"kind": "answer", "action": "approve"}),
+    ] {
+        assert_status(&s.answer(&body), 400);
+    }
+    assert_status(
+        &s.answer(&json!({"kind": "answer", "answers": three_answers()})),
+        200,
+    );
+    assert_eq!(s.finish().status.code(), Some(0));
+}
+
+#[test]
+fn answers_are_rejected_for_a_document_without_questions() {
+    let s = Session::start(&["--json"]);
+    let body = json!({"kind": "answer", "action": "approve", "answers": three_answers()});
+    assert_status(&s.answer(&body), 400);
+    assert_status(&s.answer(&json!({"kind": "dismiss"})), 200);
+    s.finish();
+}
+
+#[test]
+fn choice_cannot_be_used_with_questions() {
+    let output = aizu_on(QUESTIONS, &["--wait", "--no-open", "--choice", "go=進める"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--choice"));
+}
+
+#[test]
+fn mistakes_in_questions_stop_before_waiting() {
+    let dir = env!("CARGO_TARGET_TMPDIR");
+    let file = format!("{dir}/bad-question.md");
+    std::fs::write(&file, "```question go\n- Yes: はい\n```\n").unwrap();
+    let output = aizu_on(&file, &["--wait", "--no-open"]).output().unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("2 行目"));
 }

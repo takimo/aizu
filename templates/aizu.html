@@ -361,6 +361,108 @@ body.waiting:not(.answered) .mark-sound, body.dismissed .mark-sound { opacity: 0
   color: var(--usuzumi);
 }
 .mermaid-toggle:hover { background: var(--ma); }
+/* 新しく足したコメントは一度だけ淡く光らせ、どこに入ったかを示す */
+.comment-card.fresh { animation: fresh 2.4s ease-out; }
+@keyframes fresh { 0%, 30% { background: var(--shu-tint); box-shadow: -12px 0 0 var(--shu-tint), 12px 0 0 var(--shu-tint); } }
+@media (prefers-reduced-motion: reduce) { .comment-card.fresh { animation: none; background: var(--shu-tint); } }
+{%- if questions %}
+
+/* 問いのある文書: 右側は回答、本文へのコメント、送信を1列に縦に並べる */
+#pane-scroll { flex: 1; overflow-y: auto; padding: 0 28px 28px; }
+.has-questions #comment-pane-header { padding: 28px 0 4px; }
+#answer-count { font-variant-numeric: tabular-nums; }
+.question { border-bottom: 1px solid var(--kei); }
+.q-head {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  border: none;
+  background: none;
+  padding: 12px 0;
+  text-align: left;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--sumi);
+}
+.q-head small { display: block; font-size: 12px; color: var(--usuzumi); }
+.q-state.empty { color: var(--usuzumi); }
+.q-state:not(.empty) { font-weight: 600; }
+.q-body { display: grid; gap: 8px; padding: 0 0 16px; }
+.q-body[hidden] { display: none; }
+.q-option {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-height: 44px;
+  border: 1px solid #bdb9b1;
+  border-radius: 4px;
+  background: var(--kami);
+  color: var(--sumi);
+  padding: 8px 12px;
+  text-align: left;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.q-option::before { content: ""; flex: none; width: 16px; height: 16px; border: 2px solid #8d8982; border-radius: 50%; }
+.q-option em { margin-left: auto; font-style: normal; font-weight: 400; font-size: 12px; color: var(--usuzumi); white-space: nowrap; }
+.q-option:hover { border-color: var(--shu); }
+.q-option[aria-pressed="true"] { border-color: var(--shu); background: var(--shu-tint); box-shadow: inset 0 0 0 1px var(--shu); }
+.q-option[aria-pressed="true"]::before { border-color: var(--shu); background: radial-gradient(circle, var(--shu) 4px, transparent 4.5px); }
+.q-text, .has-questions #answer-comment {
+  display: block;
+  width: 100%;
+  min-height: 52px;
+  height: auto;
+  border: 1px solid #bdb9b1;
+  border-radius: 4px;
+  background: var(--kami);
+  color: var(--sumi);
+  padding: 10px 12px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.q-text:focus { outline: none; border-color: var(--shu); }
+.q-text::placeholder { color: var(--usuzumi); opacity: 1; }
+#comments-section h3 { display: flex; align-items: baseline; gap: 8px; margin-top: 24px; font: 600 15px/1.4 var(--mincho); }
+#comments-section h3 span { font: 400 13px/1 -apple-system, sans-serif; color: var(--usuzumi); }
+#comments-section:not(:has(.comment-card)) { display: none; }
+.has-questions #comment-list { overflow: visible; padding: 0; }
+.has-questions #no-comments { display: none !important; }
+#select-hint { margin-top: 14px; font-size: 13px; line-height: 1.65; color: var(--usuzumi); }
+/* 本文の、いま答えている論点の範囲 */
+.q-section { margin: 0 -14px; padding: 1px 14px; border-radius: 4px; transition: background 0.2s; }
+.q-section.now { background: var(--ma); }
+/* 追加したコメントが見えない位置にあるとき、右下で知らせる */
+#added-toast {
+  position: fixed;
+  right: max(16px, env(safe-area-inset-right));
+  bottom: max(16px, env(safe-area-inset-bottom));
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  border: none;
+  border-radius: 4px;
+  background: var(--sumi);
+  color: #fff;
+  padding: 10px 16px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 6px 20px rgba(0,0,0,0.25);
+  cursor: pointer;
+  animation: toast-in 0.25s ease-out;
+}
+#added-toast::after { content: "↓" / ""; color: #f6a08f; }
+#added-toast[hidden] { display: none; }
+@keyframes toast-in { from { transform: translateY(12px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { #added-toast, .q-section { animation: none; transition: none; } }
+{%- endif %}
 {%- if wait %}
 
 /* 回答パネル */
@@ -413,6 +515,23 @@ body.answered #answer-status { white-space: pre-line; }
 body.answered #answer-status::first-line { font: 600 17px/1.8 var(--mincho); }
 body.dismissed #header .mark { opacity: 0.35; }
 body.answered #floating-btn, body.answered #comment-popup { display: none !important; }
+{%- if questions %}
+/* 問いのある文書では、送信は回答とコメントのあとに置く */
+.has-questions #answer-panel { margin: 0; padding: 20px 0 0; border-top: none; max-height: none; overflow: visible; }
+#send-btn {
+  width: 100%;
+  min-height: 46px;
+  margin-bottom: 10px;
+  border: none;
+  border-radius: 4px;
+  background: var(--shu);
+  color: #fff;
+  font-size: 15px;
+  font-weight: 700;
+}
+#send-btn:hover:enabled { background: var(--shu-deep); }
+body.answered #send-btn, body.answered #select-hint { display: none; }
+{%- endif %}
 
 /* スマートフォンでは本文の下に回答欄を置く */
 @media (max-width: 700px) {
@@ -427,6 +546,9 @@ body.answered #floating-btn, body.answered #comment-popup { display: none !impor
   #comment-pane:not(:has(.comment-card)) #answer-panel { border-top: none; }
   #choices { gap: 8px; margin: 10px 0 4px; }
   #choices button { padding: 10px 16px; }
+  #pane-scroll { padding: 0 16px 16px; }
+  .has-questions #comment-pane-header { padding: 16px 0 4px; }
+  .q-text, .has-questions #answer-comment { font-size: 16px; }
   /* 16px 未満だと iOS が入力時に画面を拡大する */
   #answer-comment { font-size: 16px; height: 56px; flex-shrink: 0; }
 }
@@ -447,6 +569,59 @@ body.answered #floating-btn, body.answered #comment-popup { display: none !impor
     </div>
   </div>
 
+  {%- if questions %}
+  <div id="comment-pane" class="has-questions">
+    <div id="pane-scroll">
+      <div id="comment-pane-header">
+        <h2>{{ t.answers }}</h2><span id="answer-count"></span>
+        {%- if wait %}
+        <div id="bottom-bar">
+          <button type="button" id="copy-btn" disabled>{{ t.copy }}</button>
+        </div>
+        {%- endif %}
+      </div>
+      <div id="questions">
+        {%- for q in questions %}
+        <div class="question" data-id="{{ q.id | e }}">
+          <button type="button" class="q-head" aria-expanded="false"><small>{{ q.title | e }}</small><span class="q-state"></span></button>
+          <div class="q-body" hidden>
+            {%- for o in q.options %}
+            <button type="button" class="q-option" aria-pressed="false" data-option="{{ o.id | e }}">{{ o.label | e }}{% if o.recommended %}<em>{{ t.recommended }}</em>{% endif %}</button>
+            {%- endfor %}
+            <textarea class="q-text" rows="2" aria-label="{{ t.question_placeholder }}" placeholder="{{ t.question_placeholder }}"></textarea>
+          </div>
+        </div>
+        {%- endfor %}
+        <div class="question" id="overall">
+          <button type="button" class="q-head" aria-expanded="false"><small>{{ t.overall_title }}</small><span class="q-state"></span></button>
+          <div class="q-body" hidden>
+            <textarea id="answer-comment" rows="2" aria-label="{{ t.overall_title }}" placeholder="{{ t.overall_placeholder }}"></textarea>
+          </div>
+        </div>
+      </div>
+      <div id="comments-section">
+        <h3>{{ t.inline_comments }}<span id="comment-count"></span></h3>
+        <div id="comment-list">
+          <div id="no-comments">{{ t.no_comments }}</div>
+        </div>
+      </div>
+      {%- if wait %}
+      <div id="answer-panel">
+        {{ mark("answer-seal") }}
+        <button type="button" id="send-btn">{{ t.send }}</button>
+        <button type="button" id="answer-dismiss" class="text-btn">{{ t.dismiss }}</button>
+        <div id="answer-status" role="status"></div>
+      </div>
+      {%- endif %}
+      <p id="select-hint">{{ t.select_hint }}</p>
+      {%- if not wait %}
+      <div id="bottom-bar">
+        <button type="button" id="copy-btn" disabled>{{ t.copy }}</button>
+      </div>
+      {%- endif %}
+    </div>
+  </div>
+  {%- else %}
   <div id="comment-pane">
     <div id="comment-pane-header">
       <h2>{{ t.comments }}</h2><span id="comment-count"></span>
@@ -478,7 +653,11 @@ body.answered #floating-btn, body.answered #comment-popup { display: none !impor
     </div>
     {%- endif %}
   </div>
+  {%- endif %}
 </div>
+{%- if questions %}
+<button type="button" id="added-toast" hidden>{{ t.added }}</button>
+{%- endif %}
 
 <div id="floating-btn">
   <button id="add-comment-btn">{{ t.add_comment }}</button>
@@ -498,6 +677,7 @@ body.answered #floating-btn, body.answered #comment-popup { display: none !impor
 <script{% if wait %} nonce="{{ wait.nonce }}"{% endif %}>
 const FILE_PATH = {{ file_path | tojson }};
 const T = {{ t | tojson }};
+const QUESTIONS = {{ questions | tojson }};
 
 // --- コメントデータ ---
 // { id, lineStart, lineEnd, quote, text, highlightEl }
@@ -649,9 +829,51 @@ function saveComment() {
   comments.push(comment);
   pendingRange = null;
 
+  freshId = comment.id;
   renderComments();
   closePopup();
   updateCopyBtn();
+  showAdded(comment.id);
+}
+
+// 追加したコメントを光らせ、見えない位置なら右下で知らせる
+let freshId = null;
+let toastTimer = null;
+function showAdded(id) {
+  setTimeout(() => { if (freshId === id) freshId = null; }, 2500);
+  const toast = document.getElementById('added-toast');
+  const card = document.getElementById(`card-${id}`);
+  if (!toast || !card) return;
+  const pane = document.getElementById('pane-scroll');
+  const r = card.getBoundingClientRect();
+  const box = pane.getBoundingClientRect();
+  const visible = r.top >= Math.max(box.top, 0) && r.bottom <= Math.min(box.bottom, window.innerHeight);
+  const hide = () => { toast.hidden = true; clearTimeout(toastTimer); };
+  if (visible) { hide(); return; }
+  toast.hidden = false;
+  toast.onclick = () => {
+    hide();
+    const target = document.getElementById(`card-${id}`);
+    if (!target) return;
+    const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({ block: 'center', behavior: smooth ? 'smooth' : 'auto' });
+    target.classList.remove('fresh');
+    void target.offsetWidth;
+    target.classList.add('fresh');
+  };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hide, 6000);
+  const seen = () => {
+    const now = document.getElementById(`card-${id}`);
+    if (!now) return;
+    const nr = now.getBoundingClientRect();
+    const nb = pane.getBoundingClientRect();
+    if (nr.top >= Math.max(nb.top, 0) && nr.bottom <= Math.min(nb.bottom, window.innerHeight)) {
+      hide();
+      pane.removeEventListener('scroll', seen);
+    }
+  };
+  pane.addEventListener('scroll', seen, { passive: true });
 }
 
 function closePopup() {
@@ -690,6 +912,7 @@ function renderComments() {
     const card = document.createElement('div');
     card.className = 'comment-card';
     card.id = `card-${c.id}`;
+    card.classList.toggle('fresh', freshId === c.id);
     card.classList.toggle('editing', editingId === c.id);
 
     if (editingId === c.id) {
@@ -755,17 +978,21 @@ function scrollToComment(id) {
 
 // --- プロンプト生成・コピー ---
 function generatePrompt() {
-  if (comments.length === 0) return '';
+  const answered = QUESTIONS.length ? answerLines() : [];
+  if (comments.length === 0 && answered.length === 0) return '';
 
   const sorted = [...comments].sort((a, b) => a.lineStart - b.lineStart);
   const lines = [
-    T.prompt_intro,
+    QUESTIONS.length ? T.prompt_answers : T.prompt_intro,
     ``,
     `${T.prompt_file}: ${FILE_PATH}`,
     ``,
     `---`,
     ``,
   ];
+
+  lines.push(...answered);
+  if (answered.length && sorted.length) lines.push('---', '');
 
   for (const c of sorted) {
     lines.push(`[${lineLabel(c)}] "${c.quote}"`);
@@ -789,6 +1016,126 @@ document.getElementById('copy-btn').addEventListener('click', async () => {
   btn.textContent = T.copied;
   setTimeout(() => { btn.textContent = T.copy; }, 2000);
 });
+
+// --- 問いへの回答 ---
+// 答えは問いの順に { choice: 選択肢の ID か null, text: 言葉 } で持つ
+const answers = QUESTIONS.map(() => ({ choice: null, text: '' }));
+const isDone = a => a.choice !== null || a.text.trim() !== '';
+
+function unansweredCount() {
+  return answers.filter(a => !isDone(a)).length;
+}
+
+function questionAnswers() {
+  return QUESTIONS.map((q, i) => ({ id: q.id, choice: answers[i].choice, text: answers[i].text.trim() }));
+}
+
+// コピーする指示文での回答。何も答えていなければ空にする
+function answerLines() {
+  const overall = document.getElementById('answer-comment');
+  const overallText = overall ? overall.value.trim() : '';
+  if (!answers.some(isDone) && !overallText) return [];
+  const lines = [];
+  QUESTIONS.forEach((q, i) => {
+    const a = answers[i];
+    const option = q.options.find(o => o.id === a.choice);
+    lines.push(`[${q.title}] (${q.id})`);
+    lines.push('→ ' + (option ? `${option.label} (${option.id})` : isDone(a) ? T.undecided : T.unanswered));
+    if (a.text.trim()) lines.push(...a.text.trim().split('\n').map(l => '  ' + l));
+    lines.push('');
+  });
+  if (overallText) lines.push(`${T.overall_title}:`, overallText, '');
+  return lines;
+}
+
+function renderQuestions() {
+  if (!QUESTIONS.length) return;
+  const items = document.querySelectorAll('#questions .question');
+  items.forEach((item, i) => {
+    const state = item.querySelector('.q-state');
+    if (item.id === 'overall') {
+      const written = document.getElementById('answer-comment').value.trim();
+      state.textContent = written ? T.written : T.optional;
+      state.classList.toggle('empty', !written);
+      return;
+    }
+    const q = QUESTIONS[i];
+    const a = answers[i];
+    const option = q.options.find(o => o.id === a.choice);
+    state.textContent = option
+      ? option.label + (a.text.trim() ? T.replied : '')
+      : isDone(a) ? T.undecided : T.unanswered;
+    state.classList.toggle('empty', !option);
+    item.querySelectorAll('.q-option').forEach(b => {
+      b.setAttribute('aria-pressed', String(b.dataset.option === a.choice));
+    });
+  });
+  const done = answers.filter(isDone).length;
+  // 未回答の知らせは、すべて答えたら消す
+  const status = document.getElementById('answer-status');
+  if (status && status.classList.contains('error') && done === QUESTIONS.length && !document.body.classList.contains('answered')) {
+    status.textContent = '';
+    status.className = '';
+  }
+  document.getElementById('answer-count').textContent = `${done} / ${QUESTIONS.length}`;
+  updateCopyBtn();
+}
+
+// 本文で、問いの直前の見出しから問いまでを1つの範囲にまとめる
+function wrapQuestionSections() {
+  const body = document.getElementById('markdown-body');
+  body.querySelectorAll('.question-anchor').forEach(anchor => {
+    if (anchor.parentElement !== body) return;
+    const nodes = [];
+    let node = anchor.previousElementSibling;
+    while (node && !node.classList.contains('question-anchor') && !node.classList.contains('q-section')) {
+      nodes.unshift(node);
+      if (/^H[1-6]$/.test(node.tagName)) break;
+      node = node.previousElementSibling;
+    }
+    const section = document.createElement('section');
+    section.className = 'q-section';
+    section.dataset.question = anchor.dataset.question;
+    anchor.before(section);
+    section.append(...nodes, anchor);
+  });
+}
+
+function openQuestion(item) {
+  const items = document.querySelectorAll('#questions .question');
+  items.forEach(other => {
+    const open = other === item && other.querySelector('.q-head').getAttribute('aria-expanded') !== 'true';
+    other.querySelector('.q-head').setAttribute('aria-expanded', String(open));
+    other.querySelector('.q-body').hidden = !open;
+  });
+  const isOpen = item && !item.querySelector('.q-body').hidden;
+  document.querySelectorAll('.q-section').forEach(section => {
+    const now = isOpen && section.dataset.question === item.dataset.id;
+    section.classList.toggle('now', now);
+    if (now) section.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  });
+}
+
+if (QUESTIONS.length) {
+  document.body.classList.add('has-questions');
+  wrapQuestionSections();
+  const items = document.querySelectorAll('#questions .question');
+  items.forEach((item, i) => {
+    item.querySelector('.q-head').addEventListener('click', () => openQuestion(item));
+    if (item.id === 'overall') {
+      document.getElementById('answer-comment').addEventListener('input', renderQuestions);
+      return;
+    }
+    item.querySelectorAll('.q-option').forEach(b => b.addEventListener('click', () => {
+      answers[i].choice = answers[i].choice === b.dataset.option ? null : b.dataset.option;
+      renderQuestions();
+    }));
+    const text = item.querySelector('.q-text');
+    text.addEventListener('input', () => { answers[i].text = text.value; renderQuestions(); });
+  });
+  openQuestion(items[0]);
+  renderQuestions();
+}
 
 // --- ユーティリティ ---
 function escHtml(s) {
@@ -931,6 +1278,14 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
     const draft = JSON.parse(sessionStorage.getItem(DRAFT_KEY));
     if (draft) {
       commentEl.value = draft.comment;
+      (draft.answers || []).forEach((a, i) => {
+        if (!answers[i] || QUESTIONS[i].id !== a.id) return;
+        answers[i].choice = a.choice;
+        answers[i].text = a.text;
+        const text = document.querySelectorAll('#questions .q-text')[i];
+        if (text) text.value = a.text;
+      });
+      renderQuestions();
       comments = draft.annotations.map(a => ({
         id: nextId++, lineStart: a.line_start, lineEnd: a.line_end,
         quote: a.quote, text: a.text, highlightEl: null,
@@ -943,12 +1298,12 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
   addEventListener('pagehide', () => {
     try {
       if (sent) sessionStorage.removeItem(DRAFT_KEY);
-      else sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ comment: commentEl.value, annotations: annotations() }));
+      else sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ comment: commentEl.value, annotations: annotations(), answers: questionAnswers() }));
     } catch { /* 同上 */ }
   });
 
   addEventListener('beforeunload', (e) => {
-    if (!sent && (comments.length || commentEl.value.trim())) e.preventDefault();
+    if (!sent && (comments.length || commentEl.value.trim() || answers.some(isDone))) e.preventDefault();
   });
 
   async function send(body) {
@@ -965,6 +1320,12 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
         sent = true;
         document.body.classList.add('answered');
         document.getElementById('comment-list').inert = true;
+        const questionsEl = document.getElementById('questions');
+        if (questionsEl) {
+          // 送ったあとは、答えを1行ずつの一覧として残す
+          openQuestion(null);
+          questionsEl.inert = true;
+        }
         commentEl.disabled = true;
         if (body.kind === 'dismiss') {
           document.body.classList.add('dismissed');
@@ -984,15 +1345,26 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
     buttons.forEach(b => { b.disabled = false; });
   }
 
+  // 書きかけの指摘を黙って捨てない
+  const unfinished = () => editingId !== null || (popup.style.display === 'block' && popupTextarea.value.trim());
+
   document.querySelectorAll('#answer-panel button[data-action]').forEach(btn => {
     btn.addEventListener('click', () => {
-      // 書きかけの指摘を黙って捨てない
-      if (editingId !== null || (popup.style.display === 'block' && popupTextarea.value.trim())) {
-        showStatus(T.unfinished, true);
-        return;
-      }
+      if (unfinished()) { showStatus(T.unfinished, true); return; }
       send({ kind: 'answer', action: btn.dataset.action, comment: commentEl.value.trim(), annotations: annotations() });
     });
+  });
+  const sendBtn = document.getElementById('send-btn');
+  if (sendBtn) sendBtn.addEventListener('click', () => {
+    if (unfinished()) { showStatus(T.unfinished, true); return; }
+    const left = unansweredCount();
+    if (left) {
+      showStatus(T.unanswered_left.replace('{n}', left), true);
+      const first = document.querySelectorAll('#questions .question')[answers.findIndex(a => !isDone(a))];
+      if (first && first.querySelector('.q-body').hidden) openQuestion(first);
+      return;
+    }
+    send({ kind: 'answer', comment: commentEl.value.trim(), annotations: annotations(), answers: questionAnswers() });
   });
   document.getElementById('answer-dismiss').addEventListener('click', () => send({ kind: 'dismiss' }));
 })();
