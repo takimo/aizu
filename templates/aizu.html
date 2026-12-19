@@ -756,16 +756,22 @@ function updateFloatingBtn() {
   };
   floatingBtn.style.display = 'block';
   if (touchSelect) {
-    // 選択のそばには端末のメニュー（コピーなど）が出て重なるので、
-    // 画面の下、回答欄のすぐ上の真ん中に出す
+    // 選択のそばには端末のメニュー（コピーなど）が選択の上か下に出るので、
+    // 本文の見えている範囲のうち、選択と反対の側の端に出す
     const pane = document.getElementById('comment-pane');
-    const paneTop = pane ? pane.getBoundingClientRect().top : window.innerHeight;
-    const bottom = Math.max(window.innerHeight - Math.min(paneTop, window.innerHeight), 0) + 16;
+    const paneTop = Math.min(pane ? pane.getBoundingClientRect().top : window.innerHeight, window.innerHeight);
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    const selMid = (rect.top + rect.bottom) / 2;
     floatingBtn.style.position = 'fixed';
-    floatingBtn.style.top = 'auto';
-    floatingBtn.style.bottom = bottom + 'px';
     floatingBtn.style.left = '50%';
     floatingBtn.style.transform = 'translateX(-50%)';
+    if (selMid > paneTop / 2) {
+      floatingBtn.style.top = 'max(16px, calc(env(safe-area-inset-top) + 16px))';
+      floatingBtn.style.bottom = 'auto';
+    } else {
+      floatingBtn.style.top = 'auto';
+      floatingBtn.style.bottom = (window.innerHeight - paneTop + 16) + 'px';
+    }
     return;
   }
   const rect = sel.getRangeAt(0).getBoundingClientRect();
