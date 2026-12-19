@@ -730,10 +730,12 @@ function getSelectionLines() {
 const floatingBtn = document.getElementById('floating-btn');
 const addCommentBtn = document.getElementById('add-comment-btn');
 
-document.addEventListener('mouseup', (e) => {
-  if (document.getElementById('comment-popup').style.display === 'block') return;
-  if (e.target.closest('#comment-pane') || e.target.closest('#comment-popup')) return;
+// 選んだ範囲は、ボタンを出した時点で控えておく。
+// iPhone などでは、ボタンを押す前に選択が外れることがある。
+let shownSelection = null;
 
+function updateFloatingBtn() {
+  shownSelection = null;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.toString().trim()) {
     floatingBtn.style.display = 'none';
@@ -746,15 +748,49 @@ document.addEventListener('mouseup', (e) => {
     return;
   }
 
+  shownSelection = {
+    range: lines.range.cloneRange(),
+    lineStart: lines.lineStart,
+    lineEnd: lines.lineEnd && lines.lineEnd !== lines.lineStart ? lines.lineEnd : null,
+    quote: sel.toString().trim().slice(0, 120),
+  };
   const rect = sel.getRangeAt(0).getBoundingClientRect();
+  // 指で選ぶときは、選択のつまみと重ならないよう少し離す
+  const gap = touchSelect ? 28 : 6;
   floatingBtn.style.display = 'block';
-  floatingBtn.style.left = (rect.left + window.scrollX) + 'px';
-  floatingBtn.style.top = (rect.bottom + window.scrollY + 6) + 'px';
+  floatingBtn.style.left = Math.max(8, Math.min(rect.left, window.innerWidth - 160)) + window.scrollX + 'px';
+  floatingBtn.style.top = (rect.bottom + window.scrollY + gap) + 'px';
+}
+
+document.addEventListener('mouseup', (e) => {
+  if (document.getElementById('comment-popup').style.display === 'block') return;
+  if (e.target.closest('#comment-pane') || e.target.closest('#comment-popup')) return;
+  updateFloatingBtn();
 });
+
+// 指で選ぶ端末では mouseup が来ないので、選択が落ち着いたところで出す
+const touchSelect = window.matchMedia('(pointer: coarse)').matches;
+if (touchSelect) {
+  let selTimer = null;
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(selTimer);
+    selTimer = setTimeout(() => {
+      if (document.getElementById('comment-popup').style.display === 'block') return;
+      const sel = window.getSelection();
+      const node = sel && sel.anchorNode;
+      const el = node && (node.nodeType === 1 ? node : node.parentElement);
+      if (el && (el.closest('#comment-pane') || el.closest('#comment-popup'))) return;
+      // 選択が外れても、ボタンを押すための指の動きなら残す
+      if (sel && sel.isCollapsed && shownSelection) return;
+      updateFloatingBtn();
+    }, 300);
+  });
+}
 
 document.addEventListener('mousedown', (e) => {
   if (e.target.closest('#floating-btn') || e.target.closest('#comment-popup')) return;
   floatingBtn.style.display = 'none';
+  shownSelection = null;
 });
 
 // --- コメント追加ポップアップ ---
@@ -765,18 +801,10 @@ const popupTextarea = document.getElementById('popup-textarea');
 addCommentBtn.addEventListener('click', () => {
   // mermaidクリック由来の場合はpendingRangeが既にセット済み
   if (!pendingRange) {
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) return;
-    const lines = getSelectionLines();
-    if (!lines || !lines.lineStart) return;
-
-    pendingRange = {
-      range: lines.range.cloneRange(),
-      lineStart: lines.lineStart,
-      lineEnd: lines.lineEnd && lines.lineEnd !== lines.lineStart ? lines.lineEnd : null,
-      quote: sel.toString().trim().slice(0, 120),
-    };
-    sel.removeAllRanges();
+    if (!shownSelection) return;
+    pendingRange = shownSelection;
+    shownSelection = null;
+    window.getSelection().removeAllRanges();
   }
 
   openCommentPopup();
