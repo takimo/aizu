@@ -5,7 +5,7 @@ import fs from "fs";
 // CI上で aizu --no-open -o で生成された HTML を読み込んでスクリーンショットを撮る
 const HTML_DIR = path.resolve(__dirname, "../visual-out");
 
-const FIXTURES = ["basic", "codeblock", "mermaid", "table_tasklist"];
+const FIXTURES = ["basic", "codeblock", "mermaid", "table_tasklist", "questions"];
 
 for (const fixture of FIXTURES) {
   test(`screenshot: ${fixture}`, async ({ page }) => {

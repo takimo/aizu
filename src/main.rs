@@ -9,6 +9,7 @@ use std::time::Duration;
 use aizu::lang::{self, Lang};
 use aizu::network::Lan;
 use aizu::page::{self, Choice, WaitPage};
+use aizu::question::{self, Question};
 use aizu::t;
 use aizu::trust;
 use aizu::wait::{self, Outcome, Server, Status};
@@ -201,11 +202,25 @@ fn main() -> Result<ExitCode> {
         )
     })?;
 
-    if cli.wait {
-        return wait_for_answer(cli, &file_path, &markdown);
+    let questions =
+        question::parse(&markdown).with_context(|| format!("{}", file_path.display()))?;
+    if !questions.is_empty() && !cli.choices.is_empty() {
+        command(lang::current())
+            .error(
+                ErrorKind::ArgumentConflict,
+                t!(
+                    "問いのある文書では --choice を使えません。問いごとの選択肢は文書に書きます",
+                    "--choice cannot be used with a document that has questions. Write each question's options in the document"
+                ),
+            )
+            .exit();
     }
 
-    let html = page::build_html(&file_path, &markdown, None)?;
+    if cli.wait {
+        return wait_for_answer(cli, &file_path, &markdown, questions);
+    }
+
+    let html = page::build_html(&file_path, &markdown, &questions, None)?;
     let output_path = resolve_output_path(&cli.output, page::file_name(&file_path))?;
     std::fs::write(&output_path, &html).with_context(|| {
         format!(
@@ -270,8 +285,16 @@ fn open_trusted_lan(server: &mut Server) {
     }
 }
 
-fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCode> {
-    let choices = if cli.choices.is_empty() {
+fn wait_for_answer(
+    cli: Cli,
+    file_path: &Path,
+    markdown: &str,
+    questions: Vec<Question>,
+) -> Result<ExitCode> {
+    // 問いのある文書では、問いに答えてから1つのボタンで送るので、選択肢は出さない
+    let choices = if !questions.is_empty() {
+        Vec::new()
+    } else if cli.choices.is_empty() {
         wait::default_choices()
     } else {
         cli.choices
@@ -310,6 +333,7 @@ fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCod
     let html = page::build_html(
         file_path,
         markdown,
+        &questions,
         Some(&WaitPage {
             choices: &choices,
             nonce: server.nonce(),
@@ -320,9 +344,13 @@ fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCod
         open_url(server.url());
     }
 
-    let status = server.wait(html, choices.clone(), timeout, |outcome| {
-        print_outcome(outcome, &choices, cli.json)
-    })?;
+    let status = server.wait(
+        html,
+        choices.clone(),
+        questions.clone(),
+        timeout,
+        |outcome| print_outcome(outcome, &choices, &questions, cli.json),
+    )?;
     Ok(match status {
         Status::Answered => ExitCode::SUCCESS,
         Status::Dismissed => ExitCode::from(3),
@@ -332,11 +360,16 @@ fn wait_for_answer(cli: Cli, file_path: &Path, markdown: &str) -> Result<ExitCod
 
 /// 結果を標準出力に出す。stderr と混ざって読まれても最後の行が結果になるよう、
 /// JSON のときは補足を何も出さない
-fn print_outcome(outcome: &Outcome, choices: &[Choice], json: bool) -> Result<()> {
+fn print_outcome(
+    outcome: &Outcome,
+    choices: &[Choice],
+    questions: &[Question],
+    json: bool,
+) -> Result<()> {
     let mut stdout = std::io::stdout().lock();
     if json {
         writeln!(stdout, "{}", serde_json::to_string(outcome)?)?;
-    } else if let Some(text) = wait::format_text(outcome, choices) {
+    } else if let Some(text) = wait::format_text(outcome, choices, questions) {
         stdout.write_all(text.as_bytes())?;
     } else {
         eprintln!("{}", t!("回答はありませんでした", "No answer was given"));

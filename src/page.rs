@@ -5,6 +5,7 @@ use minijinja::{Environment, context};
 use serde::Serialize;
 
 use crate::lang::{self, Lang};
+use crate::question::Question;
 use crate::renderer;
 
 /// 人に示す選択肢。id は機械向け、label は表示用
@@ -31,7 +32,12 @@ fn text(lang: Lang) -> Result<serde_json::Value> {
 }
 
 /// Markdown からページ全体の HTML を作る
-pub fn build_html(file_path: &Path, markdown: &str, wait: Option<&WaitPage>) -> Result<String> {
+pub fn build_html(
+    file_path: &Path,
+    markdown: &str,
+    questions: &[Question],
+    wait: Option<&WaitPage>,
+) -> Result<String> {
     let lang = lang::current();
     let mut env = Environment::new();
     env.add_template("aizu", include_str!("../templates/aizu.html"))?;
@@ -44,6 +50,7 @@ pub fn build_html(file_path: &Path, markdown: &str, wait: Option<&WaitPage>) -> 
         hljs_js => include_str!("../vendor/highlight.min.js"),
         hljs_css => include_str!("../vendor/highlight-github.min.css"),
         mermaid_js => include_str!("../vendor/mermaid.min.js"),
+        questions => questions,
         wait => wait,
     })?;
     Ok(html)

@@ -23,5 +23,21 @@
   "send_failed": "Could not send: ",
   "unreachable": "Cannot reach aizu. It may have been answered already, or stopped. ",
   "unreachable_copy": "Use “Copy prompt” to save your comments.",
-  "unfinished": "You have an unfinished comment. Add or cancel it before answering."
+  "unfinished": "You have an unfinished comment. Add or cancel it before answering.",
+  "answers": "Answers",
+  "recommended": "Recommended",
+  "question_placeholder": "Ask a question, add a condition, or suggest another option",
+  "overall_title": "Overall comment",
+  "overall_placeholder": "Anything else you want to say",
+  "optional": "Optional",
+  "written": "Written",
+  "unanswered": "Unanswered",
+  "undecided": "Undecided (replied)",
+  "replied": " (replied)",
+  "inline_comments": "Comments on the text",
+  "send": "Send this signal",
+  "unanswered_left": "{n} question(s) still unanswered.",
+  "select_hint": "Select text in the document to add a comment with a quote.",
+  "added": "Added to comments on the text",
+  "prompt_answers": "I answered the questions in the file below. Continue based on the answers and comments."
 }

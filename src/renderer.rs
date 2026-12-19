@@ -8,6 +8,8 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
 
     let mut html = String::new();
     let mut in_mermaid = false;
+    // 問いは右の回答欄に出すので、本文には位置の目印だけを残す
+    let mut in_question = false;
 
     for (event, range) in &events {
         let line = line_number_at(markdown, range.start);
@@ -26,7 +28,17 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                 }
                 Tag::CodeBlock(kind) => {
                     let lang = code_block_lang(kind);
-                    if lang == "mermaid" {
+                    if lang == crate::question::LANG {
+                        in_question = true;
+                        let id = match kind {
+                            CodeBlockKind::Fenced(info) => info.split_whitespace().nth(1),
+                            CodeBlockKind::Indented => None,
+                        };
+                        html.push_str(&format!(
+                            r#"<div class="question-anchor" data-question="{}" data-line="{line}"></div>"#,
+                            escape_html(id.unwrap_or(""))
+                        ));
+                    } else if lang == "mermaid" {
                         in_mermaid = true;
                         html.push_str(&format!(r#"<pre class="mermaid" data-line="{line}">"#));
                     } else if lang.is_empty() {
@@ -96,7 +108,9 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                 TagEnd::Paragraph => html.push_str("</p>"),
                 TagEnd::BlockQuote(_) => html.push_str("</blockquote>"),
                 TagEnd::CodeBlock => {
-                    if in_mermaid {
+                    if in_question {
+                        in_question = false;
+                    } else if in_mermaid {
                         html.push_str("</pre>");
                         in_mermaid = false;
                     } else {
@@ -117,6 +131,7 @@ pub fn render_with_line_numbers(markdown: &str) -> String {
                 TagEnd::Image => {}
                 _ => {}
             },
+            Event::Text(_) if in_question => {}
             Event::Text(text) => {
                 html.push_str(&escape_html(text));
             }
@@ -327,6 +342,15 @@ mod tests {
     fn render_unsafe_link_has_no_href() {
         let html = render_with_line_numbers("[x](javascript:alert)");
         assert_eq!(html, r#"<p data-line="1"><a title="">x</a></p>"#);
+    }
+
+    #[test]
+    fn render_question_leaves_only_an_anchor() {
+        let html = render_with_line_numbers("```question go\n- yes: <b>はい</b>\n```");
+        assert_eq!(
+            html,
+            r#"<div class="question-anchor" data-question="go" data-line="1"></div>"#
+        );
     }
 
     #[test]
