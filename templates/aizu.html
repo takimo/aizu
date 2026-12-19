@@ -516,6 +516,7 @@ body.answered #answer-status::first-line { font: 600 17px/1.8 var(--mincho); }
 body.dismissed #header .mark { opacity: 0.35; }
 body.answered #floating-btn, body.answered #comment-popup { display: none !important; }
 {%- if questions %}
+#pane-toggle { display: none; }
 /* 問いのある文書では、送信は回答とコメントのあとに置く */
 .has-questions #answer-panel { margin: 0; padding: 20px 0 0; border-top: none; max-height: none; overflow: visible; }
 #send-btn {
@@ -540,14 +541,32 @@ body.answered #send-btn, body.answered #select-hint { display: none; }
   #comment-pane { width: 100%; max-height: 62%; border-left: none; border-top: 1px solid var(--kei); }
   #comment-pane-header { padding: 16px 16px 4px; }
   #comment-list { min-height: 0; padding: 0 16px 12px; }
-  #comment-pane:not(:has(.comment-card)) #comment-pane-header,
-  #comment-pane:not(:has(.comment-card)) #comment-list { display: none; }
+  #comment-pane:not(.has-questions):not(:has(.comment-card)) #comment-pane-header,
+  #comment-pane:not(.has-questions):not(:has(.comment-card)) #comment-list { display: none; }
   #answer-panel { max-height: none; flex-shrink: 1; margin: 0 16px; padding: 16px 0 8px; }
   #comment-pane:not(:has(.comment-card)) #answer-panel { border-top: none; }
   #choices { gap: 8px; margin: 10px 0 4px; }
   #choices button { padding: 10px 16px; }
   #pane-scroll { padding: 0 16px 16px; }
-  .has-questions #comment-pane-header { padding: 16px 0 4px; }
+  .has-questions #comment-pane-header { align-items: center; padding: 6px 0 0; }
+  /* 狭い画面では回答欄が本文を圧迫するので、見出しだけにたためる */
+  #pane-toggle {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+    min-height: 44px;
+    border: none;
+    background: none;
+    padding: 0 0 0 16px;
+    font-size: 13px;
+    color: var(--usuzumi);
+  }
+  #pane-toggle::after { content: "" / ""; width: 7px; height: 7px; margin-top: -4px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+  body.pane-collapsed #pane-toggle::after { margin-top: 3px; transform: rotate(-135deg); }
+  body.pane-collapsed .has-questions { max-height: none; }
+  body.pane-collapsed #pane-scroll { padding-bottom: 0; }
+  body.pane-collapsed #pane-scroll > :not(#comment-pane-header) { display: none; }
   .q-text, .has-questions #answer-comment { font-size: 16px; }
   /* 16px 未満だと iOS が入力時に画面を拡大する */
   #answer-comment { font-size: 16px; height: 56px; flex-shrink: 0; }
@@ -578,6 +597,7 @@ body.answered #send-btn, body.answered #select-hint { display: none; }
         <div id="bottom-bar">
           <button type="button" id="copy-btn" disabled>{{ t.copy }}</button>
         </div>
+        <button type="button" id="pane-toggle" aria-expanded="true">{{ t.collapse }}</button>
         {%- endif %}
       </div>
       <div id="questions">
@@ -710,10 +730,12 @@ function getSelectionLines() {
 const floatingBtn = document.getElementById('floating-btn');
 const addCommentBtn = document.getElementById('add-comment-btn');
 
-document.addEventListener('mouseup', (e) => {
-  if (document.getElementById('comment-popup').style.display === 'block') return;
-  if (e.target.closest('#comment-pane') || e.target.closest('#comment-popup')) return;
+// 選んだ範囲は、ボタンを出した時点で控えておく。
+// iPhone などでは、ボタンを押す前に選択が外れることがある。
+let shownSelection = null;
 
+function updateFloatingBtn() {
+  shownSelection = null;
   const sel = window.getSelection();
   if (!sel || sel.isCollapsed || !sel.toString().trim()) {
     floatingBtn.style.display = 'none';
@@ -726,15 +748,66 @@ document.addEventListener('mouseup', (e) => {
     return;
   }
 
-  const rect = sel.getRangeAt(0).getBoundingClientRect();
+  shownSelection = {
+    range: lines.range.cloneRange(),
+    lineStart: lines.lineStart,
+    lineEnd: lines.lineEnd && lines.lineEnd !== lines.lineStart ? lines.lineEnd : null,
+    quote: sel.toString().trim().slice(0, 120),
+  };
   floatingBtn.style.display = 'block';
+  if (touchSelect) {
+    // 選択のそばには端末のメニュー（コピーなど）が選択の上か下に出るので、
+    // 本文の見えている範囲のうち、選択と反対の側の端に出す
+    const pane = document.getElementById('comment-pane');
+    const paneTop = Math.min(pane ? pane.getBoundingClientRect().top : window.innerHeight, window.innerHeight);
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    const selMid = (rect.top + rect.bottom) / 2;
+    floatingBtn.style.position = 'fixed';
+    floatingBtn.style.left = '50%';
+    floatingBtn.style.transform = 'translateX(-50%)';
+    if (selMid > paneTop / 2) {
+      floatingBtn.style.top = 'max(16px, calc(env(safe-area-inset-top) + 16px))';
+      floatingBtn.style.bottom = 'auto';
+    } else {
+      floatingBtn.style.top = 'auto';
+      floatingBtn.style.bottom = (window.innerHeight - paneTop + 16) + 'px';
+    }
+    return;
+  }
+  const rect = sel.getRangeAt(0).getBoundingClientRect();
   floatingBtn.style.left = (rect.left + window.scrollX) + 'px';
   floatingBtn.style.top = (rect.bottom + window.scrollY + 6) + 'px';
+}
+
+document.addEventListener('mouseup', (e) => {
+  if (document.getElementById('comment-popup').style.display === 'block') return;
+  if (e.target.closest('#comment-pane') || e.target.closest('#comment-popup')) return;
+  updateFloatingBtn();
 });
+
+// 指で選ぶ端末では mouseup が来ないので、選択が落ち着いたところで出す
+const touchSelect = window.matchMedia('(pointer: coarse)').matches;
+if (touchSelect) {
+  let selTimer = null;
+  document.addEventListener('selectionchange', () => {
+    clearTimeout(selTimer);
+    selTimer = setTimeout(() => {
+      if (document.getElementById('comment-popup').style.display === 'block') return;
+      const sel = window.getSelection();
+      const node = sel && sel.anchorNode;
+      const el = node && (node.nodeType === 1 ? node : node.parentElement);
+      if (el && (el.closest('#comment-pane') || el.closest('#comment-popup'))) return;
+      // 選択が外れても、ボタンを押すための指の動きなら残す
+      if (sel && sel.isCollapsed && shownSelection) return;
+      updateFloatingBtn();
+    }, 300);
+  });
+}
 
 document.addEventListener('mousedown', (e) => {
   if (e.target.closest('#floating-btn') || e.target.closest('#comment-popup')) return;
   floatingBtn.style.display = 'none';
+  shownSelection = null;
 });
 
 // --- コメント追加ポップアップ ---
@@ -745,18 +818,10 @@ const popupTextarea = document.getElementById('popup-textarea');
 addCommentBtn.addEventListener('click', () => {
   // mermaidクリック由来の場合はpendingRangeが既にセット済み
   if (!pendingRange) {
-    const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) return;
-    const lines = getSelectionLines();
-    if (!lines || !lines.lineStart) return;
-
-    pendingRange = {
-      range: lines.range.cloneRange(),
-      lineStart: lines.lineStart,
-      lineEnd: lines.lineEnd && lines.lineEnd !== lines.lineStart ? lines.lineEnd : null,
-      quote: sel.toString().trim().slice(0, 120),
-    };
-    sel.removeAllRanges();
+    if (!shownSelection) return;
+    pendingRange = shownSelection;
+    shownSelection = null;
+    window.getSelection().removeAllRanges();
   }
 
   openCommentPopup();
@@ -853,6 +918,7 @@ function showAdded(id) {
   toast.hidden = false;
   toast.onclick = () => {
     hide();
+    setPaneCollapsed(false);
     const target = document.getElementById(`card-${id}`);
     if (!target) return;
     const smooth = !matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1116,8 +1182,21 @@ function openQuestion(item) {
   });
 }
 
+// 狭い画面で、回答欄を見出しだけにたたむ
+function setPaneCollapsed(collapsed) {
+  const toggle = document.getElementById('pane-toggle');
+  if (!toggle) return;
+  document.body.classList.toggle('pane-collapsed', collapsed);
+  toggle.setAttribute('aria-expanded', String(!collapsed));
+  toggle.textContent = collapsed ? T.expand : T.collapse;
+}
+
 if (QUESTIONS.length) {
   document.body.classList.add('has-questions');
+  const toggle = document.getElementById('pane-toggle');
+  if (toggle) toggle.addEventListener('click', () => {
+    setPaneCollapsed(!document.body.classList.contains('pane-collapsed'));
+  });
   wrapQuestionSections();
   const items = document.querySelectorAll('#questions .question');
   items.forEach((item, i) => {
