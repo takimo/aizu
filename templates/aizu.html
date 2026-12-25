@@ -1424,6 +1424,31 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
     buttons.forEach(b => { b.disabled = false; });
   }
 
+  // 一覧に「確認中」「途中」と出せるように、見たことと答えた問いの ID だけを知らせる。
+  // 順番が入れ替わらないよう1件ずつ送る。届かなくても回答には影響しない
+  let reported = null;
+  let reporting = false;
+  async function reportProgress() {
+    if (reporting || sent || document.visibilityState !== 'visible') return;
+    const body = JSON.stringify({ answered: QUESTIONS.filter((q, i) => isDone(answers[i])).map(q => q.id) });
+    if (body === reported) return;
+    reporting = true;
+    try {
+      const res = await fetch(`${location.pathname}/progress`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body,
+      });
+      if (res.ok) reported = body;
+    } catch { /* 次に変わったときに送り直す */ }
+    reporting = false;
+    if (reported === body) reportProgress();
+  }
+  document.addEventListener('visibilitychange', reportProgress);
+  const questionList = document.getElementById('questions');
+  if (questionList) ['click', 'input'].forEach(type => questionList.addEventListener(type, reportProgress));
+  reportProgress();
+
   // 書きかけの指摘を黙って捨てない
   const unfinished = () => editingId !== null || (popup.style.display === 'block' && popupTextarea.value.trim());
 
