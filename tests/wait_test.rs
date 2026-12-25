@@ -525,6 +525,27 @@ impl Ledger {
         }
     }
 
+    /// 一覧ページを開く。終わらないので、使い終えたら止める
+    fn board(&self) -> Session {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aizu"));
+        isolate(&mut command);
+        let mut child = command
+            .env("XDG_STATE_HOME", &self.0)
+            .args(["board", "--no-open"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let (host, path) = read_url(&mut stderr);
+        Session {
+            child,
+            stderr,
+            host,
+            path,
+        }
+    }
+
     fn run(&self, session: &str, args: &[&str]) -> Output {
         let mut command = Command::new(env!("CARGO_BIN_EXE_aizu"));
         isolate(&mut command);
@@ -638,4 +659,68 @@ fn an_unwritable_ledger_does_not_stop_the_wait() {
     assert_status(&response, 200);
     assert_eq!(json_line(&s.finish())["status"], "answered");
     std::fs::remove_file(&ledger.0).unwrap();
+}
+
+fn stop(mut session: Session) {
+    session.child.kill().unwrap();
+    session.child.wait().unwrap();
+}
+
+fn body(response: &str) -> &str {
+    response.split_once("\r\n\r\n").unwrap().1
+}
+
+#[test]
+fn board_shows_what_is_waiting_and_removes_only_what_ended() {
+    let ledger = Ledger::new("ledger-board");
+    let board = ledger.board();
+    let items = || -> Value {
+        let response = board.get(&board.host, &format!("{}/items", board.path));
+        assert_status(&response, 200);
+        serde_json::from_str(body(&response)).unwrap()
+    };
+    let remove = |id: &str, origin: &str| {
+        board.post(
+            &format!("{}/remove", board.path),
+            origin,
+            "application/json",
+            &json!({"id": id}).to_string(),
+        )
+    };
+    let origin = format!("http://{}", board.host);
+    let page = board.get(&board.host, &board.path);
+    assert_status(&page, 200);
+    assert!(page.contains("frame-ancestors 'none'"));
+    assert_eq!(items(), json!([]));
+
+    let s = ledger.wait_on(QUESTIONS);
+    let listed = ledger.wait_until_listed();
+    let id = listed["id"].as_str().unwrap();
+    let item = &items()[0];
+    assert_eq!(item["href"], format!("http://{}{}", s.host, s.path));
+    // どの端末で見ていても、開けない URL やファイルの場所は渡さない
+    for hidden in ["url", "lan_url", "file"] {
+        assert!(item.get(hidden).is_none(), "{hidden}");
+    }
+    assert_status(&remove(id, &origin), 404);
+    assert_status(&remove("../x", &origin), 404);
+
+    stop(s);
+    assert_eq!(items()[0]["state"], "lost");
+    assert_eq!(items()[0]["href"], Value::Null);
+    assert_status(&remove(id, "http://evil.example"), 403);
+    assert_status(&remove(id, &origin), 200);
+    assert_eq!(items(), json!([]));
+    stop(board);
+}
+
+#[test]
+fn board_needs_its_token() {
+    let board = Ledger::new("ledger-board-token").board();
+    assert_status(&board.get(&board.host, "/items"), 404);
+    let guess = "/00000000000000000000000000000000/items";
+    assert_status(&board.get(&board.host, guess), 404);
+    let items = format!("{}/items", board.path);
+    assert_status(&board.get("evil.example", &items), 403);
+    stop(board);
 }

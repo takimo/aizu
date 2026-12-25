@@ -4,10 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>aizu — {{ file_name | e }}</title>
-{#- 印は拍子木。墨の木が AI、朱の木が人。待っている間は朱の木が離れ、合図のあとは打ち合わさって鳴る #}
-{%- set icon_wait = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2.5 1.5 27 27'%3E%3Crect x='2.5' y='1.5' width='27' height='27' rx='4' fill='%23fff'/%3E%3Cg transform='translate(-2.8)'%3E%3Cpath fill='%231f1e1c' d='M10 9.5h5.4v18H10z'/%3E%3Cpath fill='%23d5341a' d='M16.6 9.5H22v18h-5.4z' transform='translate(1.8) rotate(20 19.6 27)'/%3E%3C/g%3E%3C/svg%3E" %}
-{%- set icon_signal = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2.5 1.5 27 27'%3E%3Crect x='2.5' y='1.5' width='27' height='27' rx='4' fill='%23fff'/%3E%3Cpath fill='%231f1e1c' d='M10 9.5h5.4v18H10z'/%3E%3Cpath fill='%23d5341a' d='M16.6 9.5H22v18h-5.4z'/%3E%3Cpath fill='none' stroke='%23d5341a' stroke-width='2' d='M16 2.5V7M8.8 4l2.5 3.5M23.2 4l-2.5 3.5'/%3E%3C/svg%3E" %}
-{%- macro mark(id) %}<svg id="{{ id }}" class="mark" viewBox="0 0 32 32" aria-hidden="true"><g class="mark-pair"><path fill="var(--sumi)" d="M10 9.5h5.4v18H10z"/><path class="mark-hand" fill="var(--shu)" d="M16.6 9.5H22v18h-5.4z"/></g><path class="mark-sound" fill="none" stroke="var(--shu)" stroke-width="2" d="M16 2.5V7M8.8 4l2.5 3.5M23.2 4l-2.5 3.5"/></svg>{% endmacro %}
+{%- from "mark.html" import mark, icon_wait, icon_signal %}
 <link rel="icon" id="favicon" type="image/svg+xml" href="{% if wait %}{{ icon_wait }}{% else %}{{ icon_signal }}{% endif %}">
 <style>
 /* 墨は機械、朱は人。朱は人が手を入れたものと、人の操作だけに使う */
@@ -504,6 +501,8 @@ body.waiting:not(.answered) .mark-sound, body.dismissed .mark-sound { opacity: 0
 #answer-dismiss { display: block; margin: 0 auto; padding: 8px !important; }
 #answer-status { font-size: 13px; line-height: 1.7; }
 #answer-status:empty { display: none; }
+#back-to-list { min-height: 44px; margin-top: 12px; border: 1px solid #bdb9b1; border-radius: 4px; background: var(--kami); color: var(--sumi); padding: 8px 18px; font: inherit; font-weight: 600; }
+#back-to-list:hover { border-color: var(--shu); }
 #answer-status.error { font-weight: 600; margin-top: 4px; }
 /* 回答後は、入力欄の代わりに印だけを残す */
 #answer-seal { display: none; width: 72px; height: 72px; margin: 0 0 12px -16px; }
@@ -1374,14 +1373,21 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
     }
   } catch { /* 保存できない環境では復元しない */ }
 
-  addEventListener('pagehide', () => {
+  function saveDraft() {
     try {
       if (sent) sessionStorage.removeItem(DRAFT_KEY);
       else sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ comment: commentEl.value, annotations: annotations(), answers: questionAnswers() }));
-    } catch { /* 同上 */ }
-  });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  addEventListener('pagehide', saveDraft);
 
   addEventListener('beforeunload', (e) => {
+    // 一覧から開いたときは、戻っても「続ける」で再開できるので確認しない
+    if (location.hash === '#list' && saveDraft()) return;
     if (!sent && (comments.length || commentEl.value.trim() || answers.some(isDone))) e.preventDefault();
   });
 
@@ -1406,6 +1412,14 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
           questionsEl.inert = true;
         }
         commentEl.disabled = true;
+        if (location.hash === '#list') {
+          const back = document.createElement('button');
+          back.type = 'button';
+          back.id = 'back-to-list';
+          back.textContent = T.back_to_list;
+          back.addEventListener('click', () => history.back());
+          statusEl.after(back);
+        }
         if (body.kind === 'dismiss') {
           document.body.classList.add('dismissed');
           showStatus(T.dismissed, false);
