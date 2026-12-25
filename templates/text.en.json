@@ -39,5 +39,7 @@
   "unanswered_left": "{n} question(s) still unanswered.",
   "select_hint": "Select text in the document to add a comment with a quote.",
   "added": "Added to comments on the text",
-  "prompt_answers": "I answered the questions in the file below. Continue based on the answers and comments."
+  "prompt_answers": "I answered the questions in the file below. Continue based on the answers and comments.",
+  "collapse": "Hide",
+  "expand": "Show"
 }
