@@ -1373,14 +1373,21 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
     }
   } catch { /* 保存できない環境では復元しない */ }
 
-  addEventListener('pagehide', () => {
+  function saveDraft() {
     try {
       if (sent) sessionStorage.removeItem(DRAFT_KEY);
       else sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ comment: commentEl.value, annotations: annotations(), answers: questionAnswers() }));
-    } catch { /* 同上 */ }
-  });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  addEventListener('pagehide', saveDraft);
 
   addEventListener('beforeunload', (e) => {
+    // 一覧から開いたときは、戻っても「続ける」で再開できるので確認しない
+    if (location.hash === '#list' && saveDraft()) return;
     if (!sent && (comments.length || commentEl.value.trim() || answers.some(isDone))) e.preventDefault();
   });
 
