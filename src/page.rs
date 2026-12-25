@@ -2,14 +2,14 @@ use std::path::Path;
 
 use anyhow::Result;
 use minijinja::{Environment, context};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::lang::{self, Lang};
 use crate::question::Question;
 use crate::renderer;
 
 /// 人に示す選択肢。id は機械向け、label は表示用
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Choice {
     pub id: String,
     pub label: String,

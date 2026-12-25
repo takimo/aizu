@@ -103,6 +103,21 @@ enum Submission {
     Dismiss,
 }
 
+/// 回答の途中でブラウザから届く知らせ。選んだ内容は送らせない
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Progress {
+    answered: Vec<String>,
+}
+
+/// 待っている間に起きたこと
+pub enum Event {
+    /// 人が画面を開いているか、問いに答えを入れた。答えを入れた問いの ID を持つ
+    Progress { answered: Vec<String> },
+    /// LAN からは開けなくなった
+    LanClosed,
+}
+
 /// 受け付けた回答と、それを書き出せたかを返す経路
 struct Accepted {
     outcome: Outcome,
@@ -201,6 +216,7 @@ struct Shared {
     questions: Vec<Question>,
     answered: Mutex<bool>,
     accepted: mpsc::Sender<Accepted>,
+    on_event: Box<dyn Fn(Event) + Send + Sync>,
 }
 
 pub struct Server {
@@ -247,6 +263,7 @@ impl Server {
         choices: Vec<Choice>,
         questions: Vec<Question>,
         timeout: Option<Duration>,
+        on_event: impl Fn(Event) + Send + Sync + 'static,
         deliver: impl FnOnce(&Outcome) -> Result<()>,
     ) -> Result<Status> {
         let (tx, rx) = mpsc::channel();
@@ -257,6 +274,7 @@ impl Server {
             questions,
             answered: Mutex::new(false),
             accepted: tx,
+            on_event: Box::new(on_event),
         });
 
         for (listener, endpoint) in [Some(self.local), self.lan].into_iter().flatten() {
@@ -364,6 +382,7 @@ fn close_lan(endpoint: &Endpoint, shared: &Shared, reason: &str) {
             );
         }
     }
+    (shared.on_event)(Event::LanClosed);
     // 待ち受け中のスレッドを起こし、ポートを閉じさせる。アドレスがもうなければ
     // 届かないが、次に接続が来ても何も返さずに閉じる
     if let Ok(address) = endpoint.host.parse::<SocketAddr>() {
@@ -527,46 +546,75 @@ fn respond(
             body: shared.html.clone(),
         }),
         ("POST", Some("answer")) => {
-            // 他サイトからの送信対策
-            if head.header("origin") != Some(request.origin.as_str()) {
-                return Err(forbidden());
-            }
-            let media_type = head.header("content-type").unwrap_or("");
-            let media_type = media_type.split(';').next().unwrap_or("").trim();
-            if !media_type.eq_ignore_ascii_case("application/json") {
-                return Err(Response::text(
-                    "415 Unsupported Media Type",
-                    &t!("application/json で送ってください", "Send application/json"),
-                ));
-            }
-            let length: usize = head
-                .header("content-length")
-                .and_then(|v| v.parse().ok())
-                .ok_or_else(|| {
-                    Response::text(
-                        "411 Length Required",
-                        &t!("長さが必要です", "A length is required"),
-                    )
-                })?;
-            if length > MAX_BODY {
-                return Err(Response::text(
-                    "413 Content Too Large",
-                    &t!("回答が長すぎます", "The answer is too long"),
-                ));
-            }
-            let body =
-                read_body(stream, request.body_start, length, request.deadline).map_err(|_| {
-                    Response::text(
-                        "408 Request Timeout",
-                        &t!("読み取れませんでした", "Could not read the answer"),
-                    )
-                })?;
+            let body = read_json(stream, request)?;
             let outcome = parse_submission(&body, &shared.choices, &shared.questions)
                 .map_err(|e| Response::text("400 Bad Request", &e.to_string()))?;
             accept(shared, outcome, responded)
         }
+        ("POST", Some("progress")) => {
+            let body = read_json(stream, request)?;
+            record_progress(shared, &body)
+        }
         _ => Err(not_found()),
     }
+}
+
+/// 同じページから送られた JSON だけを読む
+fn read_json(stream: &mut TcpStream, request: Request) -> std::result::Result<Vec<u8>, Response> {
+    let head = request.head;
+    // 他サイトからの送信対策
+    if head.header("origin") != Some(request.origin.as_str()) {
+        return Err(forbidden());
+    }
+    let media_type = head.header("content-type").unwrap_or("");
+    let media_type = media_type.split(';').next().unwrap_or("").trim();
+    if !media_type.eq_ignore_ascii_case("application/json") {
+        return Err(Response::text(
+            "415 Unsupported Media Type",
+            &t!("application/json で送ってください", "Send application/json"),
+        ));
+    }
+    let length: usize = head
+        .header("content-length")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| {
+            Response::text(
+                "411 Length Required",
+                &t!("長さが必要です", "A length is required"),
+            )
+        })?;
+    if length > MAX_BODY {
+        return Err(Response::text(
+            "413 Content Too Large",
+            &t!("回答が長すぎます", "The answer is too long"),
+        ));
+    }
+    read_body(stream, request.body_start, length, request.deadline).map_err(|_| {
+        Response::text(
+            "408 Request Timeout",
+            &t!("読み取れませんでした", "Could not read the answer"),
+        )
+    })
+}
+
+fn record_progress(shared: &Shared, body: &[u8]) -> std::result::Result<Response, Response> {
+    let known = |id: &String| shared.questions.iter().any(|question| &question.id == id);
+    let progress = serde_json::from_slice::<Progress>(body)
+        .ok()
+        .filter(|progress| progress.answered.iter().all(known))
+        .ok_or_else(|| {
+            Response::text(
+                "400 Bad Request",
+                &t!(
+                    "知らせの形式が正しくありません",
+                    "The progress is not in the expected format"
+                ),
+            )
+        })?;
+    (shared.on_event)(Event::Progress {
+        answered: progress.answered,
+    });
+    Ok(Response::text("200 OK", &t!("受け取りました", "Received")))
 }
 
 fn accept(
@@ -760,7 +808,7 @@ fn content_security_policy(nonce: &str) -> String {
     )
 }
 
-fn random_hex() -> Result<String> {
+pub(crate) fn random_hex() -> Result<String> {
     let mut bytes = [0u8; 16];
     getrandom::fill(&mut bytes).map_err(|e| {
         anyhow!(t!(
@@ -1050,6 +1098,7 @@ mod tests {
                 default_choices(),
                 Vec::new(),
                 None,
+                |_| {},
                 |_| Ok(()),
             )
         });

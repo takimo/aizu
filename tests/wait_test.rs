@@ -36,6 +36,10 @@ fn aizu_on(file: &str, args: &[&str]) -> Command {
 fn isolate(command: &mut Command) {
     let config = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-config");
     command.env("XDG_CONFIG_HOME", config);
+    command.env(
+        "XDG_STATE_HOME",
+        concat!(env!("CARGO_TARGET_TMPDIR"), "/state"),
+    );
     command.env("AIZU_LANG", "ja");
 }
 
@@ -491,4 +495,147 @@ fn mistakes_in_questions_stop_before_waiting() {
     let output = aizu_on(&file, &["--wait", "--no-open"]).output().unwrap();
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("2 行目"));
+}
+
+/// ほかのテストの待機が混ざらないよう、専用の台帳を使う
+struct Ledger(std::path::PathBuf);
+
+impl Ledger {
+    fn new(name: &str) -> Self {
+        let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let _ = std::fs::remove_dir_all(&path);
+        Self(path)
+    }
+
+    fn wait_on(&self, file: &str) -> Session {
+        let mut child = aizu_on(file, &["--wait", "--no-open", "--json"])
+            .env("XDG_STATE_HOME", &self.0)
+            .env("CLAUDE_CODE_SESSION_ID", "mine")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let (host, path) = read_url(&mut stderr);
+        Session {
+            child,
+            stderr,
+            host,
+            path,
+        }
+    }
+
+    fn run(&self, session: &str, args: &[&str]) -> Output {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_aizu"));
+        isolate(&mut command);
+        command
+            .env("XDG_STATE_HOME", &self.0)
+            .env("CLAUDE_CODE_SESSION_ID", session)
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn list(&self) -> Value {
+        json_line(&self.run("mine", &["list", "--json"]))
+    }
+
+    /// URL を表示してから台帳に載るまでには、わずかな間がある
+    fn wait_until_listed(&self) -> Value {
+        for _ in 0..100 {
+            let list = self.list();
+            if list["remaining"] == 1 {
+                return list["items"][0].clone();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("台帳に載らない");
+    }
+}
+
+#[test]
+fn list_follows_a_wait_from_start_to_answer() {
+    let ledger = Ledger::new("ledger-answer");
+    assert_eq!(
+        ledger.list(),
+        json!({"version": 1, "remaining": 0, "items": []})
+    );
+    let s = ledger.wait_on(QUESTIONS);
+    let item = ledger.wait_until_listed();
+    assert_eq!(item["state"], "unopened");
+    assert_eq!(item["mine"], true);
+    assert_eq!(item["url"], format!("http://{}{}", s.host, s.path));
+    let id = item["id"].as_str().unwrap();
+    let first = item["questions"][0]["id"].as_str().unwrap();
+
+    // ページを取得しただけでは、人が見たとは数えない
+    s.get(&s.host, &s.path);
+    assert_eq!(ledger.list()["items"][0]["state"], "unopened");
+
+    let progress = |body: Value| {
+        s.post(
+            &format!("{}/progress", s.path),
+            &format!("http://{}", s.host),
+            "application/json",
+            &body.to_string(),
+        )
+    };
+    assert_status(&progress(json!({"answered": ["unknown"]})), 400);
+    // 何を選んだかは受け取らない
+    let with_choice = json!({"answered": [first], "choice": "a"});
+    assert_status(&progress(with_choice), 400);
+    assert_status(&progress(json!({"answered": [first]})), 200);
+    let item = &ledger.list()["items"][0];
+    assert_eq!(item["state"], "opened");
+    assert_eq!(item["questions"][0]["answered"], true);
+    assert_eq!(item["questions"][1]["answered"], false);
+
+    let shown = json_line(&ledger.run("other", &["show", id, "--json"]));
+    assert_eq!(shown["mine"], false);
+    assert_eq!(shown["document_changed"], false);
+    assert_eq!(
+        shown["markdown"],
+        std::fs::read_to_string(QUESTIONS).unwrap()
+    );
+    let text = String::from_utf8(ledger.run("mine", &["list"]).stdout).unwrap();
+    assert!(text.contains("残り 1件（答えていない問い 2つ）"), "{text}");
+    assert!(text.contains("[途中 1/3]"), "{text}");
+
+    let response = s.answer(&json!({"kind": "answer", "answers": three_answers()}));
+    assert_status(&response, 200);
+    assert_eq!(s.finish().status.code(), Some(0));
+    let list = ledger.list();
+    assert_eq!(list["remaining"], 0);
+    assert_eq!(list["items"][0]["state"], "answered");
+    assert_eq!(list["items"][0]["url"], Value::Null);
+}
+
+#[test]
+fn a_killed_wait_is_listed_as_lost() {
+    let ledger = Ledger::new("ledger-lost");
+    let mut s = ledger.wait_on("tests/fixtures/basic.md");
+    ledger.wait_until_listed();
+    s.child.kill().unwrap();
+    s.child.wait().unwrap();
+    let list = ledger.list();
+    assert_eq!(list["remaining"], 0);
+    assert_eq!(list["items"][0]["state"], "lost");
+}
+
+#[test]
+fn showing_an_unknown_id_fails() {
+    let output = Ledger::new("ledger-unknown").run("mine", &["show", "none"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn an_unwritable_ledger_does_not_stop_the_wait() {
+    let ledger = Ledger::new("ledger-unwritable");
+    std::fs::write(&ledger.0, "フォルダーではない").unwrap();
+    let s = ledger.wait_on("tests/fixtures/basic.md");
+    let response = s.answer(&json!({"kind": "answer", "action": "approve"}));
+    assert_status(&response, 200);
+    assert_eq!(json_line(&s.finish())["status"], "answered");
+    std::fs::remove_file(&ledger.0).unwrap();
 }

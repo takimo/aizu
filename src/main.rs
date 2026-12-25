@@ -3,10 +3,12 @@ use std::io::Write;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use aizu::lang::{self, Lang};
+use aizu::ledger::{self, Entry, NewEntry};
 use aizu::network::Lan;
 use aizu::page::{self, Choice, WaitPage};
 use aizu::question::{self, Question};
@@ -109,6 +111,15 @@ fn command(lang: Lang) -> clap::Command {
         .mut_arg("lang", |a| {
             a.help("画面とメッセージの言語（省略時は AIZU_LANG かシステムの設定に従う）")
         })
+        .mut_subcommand("list", |list| {
+            list.about("回答を待っているものと、24時間以内に終わったものを一覧にする")
+                .mut_arg("json", |a| a.help("1行の JSON で出す"))
+        })
+        .mut_subcommand("show", |show| {
+            show.about("一覧の1件を、文書と一緒に表示する")
+                .mut_arg("id", |a| a.help("aizu list に出る ID"))
+                .mut_arg("json", |a| a.help("1行の JSON で出す"))
+        })
         .mut_subcommand("lan", |lan| {
             lan.about("--wait のときに自動で LAN に公開するネットワークを管理する")
                 .mut_subcommand("trust", |c| c.about("現在のネットワークを登録する"))
@@ -144,6 +155,20 @@ enum TopCommand {
     /// Manage the networks where --wait also opens to the LAN
     #[command(subcommand)]
     Lan(LanCommand),
+    /// List what is waiting for your answer, and what ended in the last 24 hours
+    List {
+        /// Print one line of JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one item from the list, with its document
+    Show {
+        /// ID shown by `aizu list`
+        id: String,
+        /// Print one line of JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -164,8 +189,11 @@ fn main() -> Result<ExitCode> {
     lang::init(lang_flag().as_deref());
     let matches = command(lang::current()).get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
-    if let Some(TopCommand::Lan(command)) = cli.command {
-        return manage_lan(command);
+    match cli.command {
+        Some(TopCommand::Lan(command)) => return manage_lan(command),
+        Some(TopCommand::List { json }) => return print(&ledger::list(json)?),
+        Some(TopCommand::Show { id, json }) => return print(&ledger::show(&id, json)?),
+        None => {}
     }
     if let Some(id) = wait::duplicate_id(&cli.choices) {
         command(lang::current())
@@ -191,6 +219,7 @@ fn main() -> Result<ExitCode> {
         )
     })?;
 
+    let read_at = SystemTime::now();
     let markdown = std::fs::read_to_string(&file_path).with_context(|| {
         format!(
             "{}: {}",
@@ -217,7 +246,7 @@ fn main() -> Result<ExitCode> {
     }
 
     if cli.wait {
-        return wait_for_answer(cli, &file_path, &markdown, questions);
+        return wait_for_answer(cli, &file_path, &markdown, read_at, questions);
     }
 
     let html = page::build_html(&file_path, &markdown, &questions, None)?;
@@ -242,6 +271,11 @@ fn main() -> Result<ExitCode> {
             .with_context(|| t!("ブラウザを開けませんでした", "Could not open the browser"))?;
     }
 
+    Ok(ExitCode::SUCCESS)
+}
+
+fn print(text: &str) -> Result<ExitCode> {
+    std::io::stdout().write_all(text.as_bytes())?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -289,6 +323,7 @@ fn wait_for_answer(
     cli: Cli,
     file_path: &Path,
     markdown: &str,
+    read_at: SystemTime,
     questions: Vec<Question>,
 ) -> Result<ExitCode> {
     // 問いのある文書では、問いに答えてから1つのボタンで送るので、選択肢は出さない
@@ -340,6 +375,28 @@ fn wait_for_answer(
         }),
     )?;
 
+    // 台帳は一覧のためのものなので、書けなくても回答は待つ
+    let entry = Entry::register(NewEntry {
+        file: file_path,
+        markdown,
+        read_at,
+        choices: &choices,
+        questions: &questions,
+        url: server.url(),
+        lan_url: server.lan_url(),
+    })
+    .map_err(|error| {
+        eprintln!(
+            "{}",
+            t!(
+                "aizu list には出ません: {error:#}",
+                "This will not appear in aizu list: {error:#}"
+            )
+        )
+    })
+    .ok()
+    .map(Arc::new);
+
     if !cli.no_open {
         open_url(server.url());
     }
@@ -349,7 +406,21 @@ fn wait_for_answer(
         choices.clone(),
         questions.clone(),
         timeout,
-        |outcome| print_outcome(outcome, &choices, &questions, cli.json),
+        {
+            let entry = entry.clone();
+            move |event| {
+                if let Some(entry) = &entry {
+                    entry.on_event(event);
+                }
+            }
+        },
+        |outcome| {
+            print_outcome(outcome, &choices, &questions, cli.json)?;
+            if let Some(entry) = &entry {
+                entry.finish(outcome.status);
+            }
+            Ok(())
+        },
     )?;
     Ok(match status {
         Status::Answered => ExitCode::SUCCESS,

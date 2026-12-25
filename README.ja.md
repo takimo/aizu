@@ -254,6 +254,32 @@ aizu lan trust は人が実行するもので、代わりに実行しない。
 
 設計の背景は [docs/design/wait-for-signal.md](docs/design/wait-for-signal.md) にあります。
 
+## 残っているものを見る（`aizu list`）
+
+複数のエージェントが回答を待っているとき、`aizu list` で残りを確かめられます。エージェントも `--json` で同じ一覧を読めます。
+
+```bash
+aizu list               # 回答を待っているものと、24時間以内に終わったもの
+aizu list --json
+aizu show <ID>          # 1件を文書と一緒に表示する（--json も使える）
+```
+
+```json
+{"version":1,"remaining":1,"items":[{"id":"3f9a1c02","title":"セッションの保存先","state":"opened","project":"shop","branch":"main","mine":true,"waiting_seconds":180,"ended_seconds_ago":null,"choices":[],"questions":[{"id":"storage","title":"どこに保存するか","answered":true}],"file":"/path/to/plan.md","url":"http://127.0.0.1:50000/...","lan_url":null}]}
+```
+
+| `state` | 意味 |
+|---|---|
+| `unopened` | まだ画面を開いていない |
+| `opened` | 開いたが、まだ送っていない。どこまで答えたかは `questions` の `answered` で分かる |
+| `answered` / `dismissed` / `timeout` | `--wait` の結果と同じ意味で終わった |
+| `lost` | 回答の前に aizu が終了した。回答をもらうには出し直す |
+
+- `remaining` は `unopened` と `opened` の件数です。`mine` は、同じ Claude Code のセッションが出したものなら true です。
+- 選んだだけでまだ送っていない答えは見せません。考え直すことがあるためです。ターミナルから回答するコマンドもありません。
+- 一覧に出るのは `--wait` だけです。`~/.local/state/aizu/waits/` に、本人だけが読める形で保存します。題名、選択肢、進み具合、ファイルの場所、URL を持ち、本文と回答は持ちません。終わってから24時間で消えます。
+- `aizu show` は今のファイルを読みます。画面を作ったあとに変わっていれば、`document_changed` が true になります。
+
 ## ライセンス
 
 MIT — ただし以下のサードパーティライブラリを含みます。

@@ -249,13 +249,18 @@ fn require_current() -> Result<Trusted> {
     })
 }
 
-fn config_path() -> Option<PathBuf> {
+/// XDG の環境変数が指す場所。なければホームの下の `fallback`
+pub(crate) fn base_directory(variable: &str, fallback: &str) -> Option<PathBuf> {
     let absolute = |name| {
         std::env::var_os(name)
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let base = absolute("XDG_CONFIG_HOME").or_else(|| Some(absolute("HOME")?.join(".config")))?;
+    absolute(variable).or_else(|| Some(absolute("HOME")?.join(fallback)))
+}
+
+fn config_path() -> Option<PathBuf> {
+    let base = base_directory("XDG_CONFIG_HOME", ".config")?;
     Some(base.join("aizu/trusted-networks.json"))
 }
 

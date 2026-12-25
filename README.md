@@ -254,6 +254,32 @@ aizu lan trust is for a person to run. Do not run it for me.
 
 The background to this design is in [docs/design/wait-for-signal.md](docs/design/wait-for-signal.md) (Japanese).
 
+## Seeing what is waiting (`aizu list`)
+
+When several agents are waiting for you, `aizu list` shows what is left. An agent can read the same list with `--json`.
+
+```bash
+aizu list               # What is waiting for you, and what ended in the last 24 hours
+aizu list --json
+aizu show <ID>          # One item, with its document (--json also works)
+```
+
+```json
+{"version":1,"remaining":1,"items":[{"id":"3f9a1c02","title":"Session storage","state":"opened","project":"shop","branch":"main","mine":true,"waiting_seconds":180,"ended_seconds_ago":null,"choices":[],"questions":[{"id":"storage","title":"Where should sessions live?","answered":true}],"file":"/path/to/plan.md","url":"http://127.0.0.1:50000/...","lan_url":null}]}
+```
+
+| `state` | Meaning |
+|---|---|
+| `unopened` | Nobody has opened the page yet |
+| `opened` | Opened, but not sent. `answered` in `questions` shows how far the reader has got |
+| `answered` / `dismissed` / `timeout` | Ended, as with `--wait` |
+| `lost` | aizu stopped before an answer arrived. Ask again to get one |
+
+- `remaining` counts `unopened` and `opened`. `mine` is true when the same Claude Code session asked.
+- An option picked but not yet sent is never shown, because the reader may still change their mind. There is no command to answer from the terminal.
+- Only `--wait` is listed. The list is kept in `~/.local/state/aizu/waits/`, readable only by you. It holds titles, choices, progress, file paths and URLs, but not the document or the answers. Items disappear 24 hours after they end.
+- `aizu show` reads the file as it is now. `document_changed` is true if it changed after the page was made.
+
 ## License
 
 MIT. aizu also includes these third-party libraries:
