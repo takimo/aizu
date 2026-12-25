@@ -8,6 +8,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 
+use crate::board;
+use crate::ledger;
 use crate::network;
 use crate::page::Choice;
 use crate::question::Question;
@@ -130,6 +132,12 @@ impl Site for WaitSite {
                 let outcome = parse_submission(&body, &self.choices, &self.questions)
                     .map_err(|e| Response::text("400 Bad Request", &e.to_string()))?;
                 accept(self, outcome)
+            }
+            // サイドパネルの一覧。1件の URL からほかの問いに届かないよう、LAN には返さない
+            ("GET", Some("items")) if !request.from_lan => {
+                let ledger = ledger::directory()
+                    .map_err(|e| Response::text("500 Internal Server Error", &format!("{e:#}")))?;
+                board::items(&ledger, false)
             }
             ("POST", Some("progress")) => record_progress(self, &request.read_json()?),
             _ => Err(server::not_found()),

@@ -1,6 +1,6 @@
 //! 台帳の一覧をブラウザで見せる。回答はそれぞれの aizu のページで受け取る
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -30,6 +30,14 @@ pub fn start(server: Server) -> Result<()> {
     Ok(())
 }
 
+/// 台帳の一覧を返す。回答ページのサイドパネルも同じものを使う
+pub(crate) fn items(ledger: &Path, from_lan: bool) -> std::result::Result<Response, Response> {
+    ledger::board_items(ledger, from_lan)
+        .and_then(|items| Ok(serde_json::to_string(&items)?))
+        .map(Response::json)
+        .map_err(|e| Response::text("500 Internal Server Error", &format!("{e:#}")))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Remove {
@@ -40,10 +48,7 @@ impl Site for Board {
     fn respond(&self, request: Request) -> std::result::Result<Response, Response> {
         match request.target() {
             ("GET", None) => Ok(Response::html(self.html.clone())),
-            ("GET", Some("items")) => ledger::board_items(&self.ledger, request.from_lan)
-                .and_then(|items| Ok(serde_json::to_string(&items)?))
-                .map(Response::json)
-                .map_err(|e| Response::text("500 Internal Server Error", &format!("{e:#}"))),
+            ("GET", Some("items")) => items(&self.ledger, request.from_lan),
             ("POST", Some("remove")) => {
                 let removed = serde_json::from_slice::<Remove>(&request.read_json()?)
                     .is_ok_and(|remove| ledger::remove_ended(&self.ledger, &remove.id));

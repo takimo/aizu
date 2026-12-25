@@ -290,6 +290,10 @@ aizu board --no-lan     # Show it only on this computer
 
 What is waiting is shown large at the top, and what has ended small below. The list updates every 3 seconds. "Open" takes you to each page to answer, and "Back to the list" brings you back once you have sent your answer.
 
+The marks are the wooden clappers from the logo. Apart means it is waiting for you, and struck together means you have answered. What has ended is gray.
+
+On this computer, wide `--wait` pages show the same list on the left. Click an item to go to its page. Answers you have not sent stay in the tab. You can collapse the list to just the marks, and the next page you open keeps it that way. Pages opened over the LAN, such as on a phone, do not show it.
+
 On a [trusted network](#opening-to-the-lan-automatically-on-trusted-networks-macos), it also prints a URL for phones and other devices.
 
 - Only the first device to open the URL can use it. aizu stops showing the list on the LAN when the network changes, or 8 hours after it started. You can still see it on this computer
