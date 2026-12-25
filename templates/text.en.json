@@ -41,5 +41,6 @@
   "added": "Added to comments on the text",
   "prompt_answers": "I answered the questions in the file below. Continue based on the answers and comments.",
   "collapse": "Hide",
-  "expand": "Show"
+  "expand": "Show",
+  "back_to_list": "Back to the list"
 }

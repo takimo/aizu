@@ -1,0 +1,292 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>aizu</title>
+{%- from "mark.html" import mark, icon_wait, icon_signal %}
+<link rel="icon" id="favicon" type="image/svg+xml" href="{{ icon_signal }}">
+<style>
+/* 墨は機械、朱は人。朱は人が手を入れたものと、人の操作だけに使う */
+:root {
+  --sumi: #1f1e1c; --usuzumi: #65625d; --kei: #dcdad5; --kami: #fff; --ma: #f6f5f2;
+  --shu: #d5341a; --shu-deep: #ab2611; --shu-tint: #fdeeea;
+  --mincho: "Iowan Old Style", Palatino, "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", serif;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body {
+  font: 15px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: var(--sumi);
+  background: var(--ma);
+}
+header { padding: 10px 20px; background: var(--kami); border-bottom: 1px solid var(--kei); }
+header h1 { display: flex; align-items: center; gap: 8px; font: 600 18px/1 var(--mincho); }
+.mark { width: 28px; height: 28px; margin: -4px; }
+/* 残っている間は拍子木を離しておく */
+.mark-pair, .mark-hand { transition: transform 0.25s cubic-bezier(0.5, 0, 0.9, 0.6); }
+.mark-hand { transform-origin: 19.6px 27px; }
+body.waiting .mark-pair { transform: translateX(-2.8px); }
+body.waiting .mark-hand { transform: translateX(1.8px) rotate(20deg); }
+body.waiting .mark-sound { opacity: 0; }
+@media (prefers-reduced-motion: reduce) { .mark * { transition: none !important; } }
+
+main {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 40px max(20px, env(safe-area-inset-right)) max(56px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+}
+#summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 16px; }
+#count { font: 600 30px/1.3 var(--mincho); }
+#unanswered, .note { color: var(--usuzumi); font-size: 14px; }
+#stopped { margin-bottom: 24px; padding: 12px 16px; border: 1px solid var(--sumi); border-radius: 4px; background: var(--kami); font-size: 14px; }
+#stopped:empty { display: none; }
+ul { list-style: none; }
+section { margin-top: 48px; }
+section[hidden] { display: none; }
+h2 { font: 600 17px/1.5 var(--mincho); }
+
+/* 残っているものだけを紙に載せ、ほかは地に沈める */
+#waiting { margin-top: 20px; }
+#waiting li.item { padding: 20px 24px; background: var(--kami); border: 1px solid var(--kei); border-radius: 4px; }
+#waiting li.item + li.item { margin-top: 12px; }
+.item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 20px; align-items: start; }
+.item h3 { font: 600 17px/1.5 var(--mincho); overflow-wrap: anywhere; }
+.meta { font-size: 13px; color: var(--usuzumi); overflow-wrap: anywhere; }
+.state { display: inline-block; margin-bottom: 6px; padding: 2px 9px; border-radius: 3px; font-size: 13px; font-weight: 600; line-height: 1.6; }
+.state.unopened { background: var(--sumi); color: #fff; }
+.state.opened { background: var(--shu-tint); color: var(--shu-deep); }
+.questions { margin-top: 10px; font-size: 14px; }
+.questions li { display: flex; gap: 10px; padding: 2px 0; overflow-wrap: anywhere; }
+.questions li::before { content: "" / ""; flex: none; width: 13px; height: 13px; margin-top: 6px; border: 2px solid #8d8982; border-radius: 50%; }
+.questions li.done { color: var(--usuzumi); }
+.questions li.done::before { border-color: var(--shu); background: var(--shu); }
+.questions small { font-size: 12px; white-space: nowrap; }
+.act {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 88px;
+  min-height: 44px;
+  padding: 8px 20px;
+  border: none;
+  border-radius: 4px;
+  background: var(--shu);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+.act:hover { background: var(--shu-deep); }
+:focus-visible { outline: 2px solid var(--sumi); outline-offset: 2px; }
+.elsewhere { max-width: 13em; font-size: 13px; line-height: 1.6; color: var(--usuzumi); }
+
+#lost .item, #done .item { padding: 12px 0; border-top: 1px solid var(--kei); }
+#lost ul, #done ul { margin-top: 10px; border-bottom: 1px solid var(--kei); }
+#lost h3 { font: 600 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+#done h3 { font: 400 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--usuzumi); }
+#done .result { font-size: 13px; color: var(--usuzumi); text-align: right; }
+#done .answered .result::before { content: "✓ " / ""; color: var(--shu); font-weight: 600; }
+.remove { min-height: 44px; border: none; background: none; padding: 0; color: var(--usuzumi); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.remove:hover { color: var(--shu-deep); }
+
+@media (max-width: 560px) {
+  main { padding-top: 24px; }
+  #count { font-size: 26px; }
+  #waiting li.item { padding: 16px; }
+  #waiting .item { grid-template-columns: minmax(0, 1fr); }
+  #waiting .act { width: 100%; margin-top: 12px; }
+  .elsewhere { max-width: none; margin-top: 8px; }
+}
+</style>
+</head>
+<body>
+<header><h1>{{ mark("header-mark") }}aizu</h1></header>
+<main>
+  <p id="stopped" role="alert"></p>
+  <div id="summary" aria-live="polite">
+    <p id="count">{{ t.loading }}</p>
+    <p id="unanswered"></p>
+  </div>
+  <ul id="waiting"></ul>
+  <section id="lost" hidden>
+    <h2>{{ t.lost_heading }}</h2>
+    <p class="note">{{ t.lost_note }}</p>
+    <ul></ul>
+  </section>
+  <section id="done" hidden>
+    <h2>{{ t.done_heading }}</h2>
+    <p class="note">{{ t.done_note }}</p>
+    <ul></ul>
+  </section>
+</main>
+<script nonce="{{ nonce }}">
+const T = {{ t | tojson }};
+const ICONS = { waiting: {{ icon_wait | tojson }}, clear: {{ icon_signal | tojson }} };
+const STATES = {
+  unopened: T.unopened, opened: T.opened,
+  answered: T.answered, dismissed: T.dismissed, timeout: T.timeout,
+};
+const REFRESH_MS = 3000;
+const $ = (selector) => document.querySelector(selector);
+const isWaiting = (item) => item.state === 'unopened' || item.state === 'opened';
+const fill = (text, values) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]);
+
+// 文書の題や問いは人や AI が書いた文字なので、必ず文字として入れる
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function duration(seconds) {
+  if (seconds < 3600) return fill(T.minutes, { n: Math.floor(seconds / 60) });
+  if (seconds < 86400) return fill(T.hours, { n: Math.floor(seconds / 3600) });
+  return fill(T.days, { n: Math.floor(seconds / 86400) });
+}
+
+const elapsed = (text, seconds) => seconds < 60 ? T.just_now : fill(text, { t: duration(seconds) });
+const place = (item) => [item.project, item.branch].filter(Boolean).join(' / ');
+const unanswered = (item) => item.questions.filter(q => !q.answered).length;
+
+function stateLabel(item) {
+  if (item.state !== 'opened' || !item.questions.length) return STATES[item.state];
+  const all = item.questions.length;
+  return fill(T.progress, { done: all - unanswered(item), all });
+}
+
+function waitingItem(item) {
+  const li = el('li', 'item');
+  const body = el('div');
+  body.append(
+    el('span', `state ${item.state}`, stateLabel(item)),
+    el('h3', '', item.title),
+    el('p', 'meta', `${place(item)} / ${elapsed(T.since, item.waiting_seconds)}`),
+  );
+  if (item.questions.length) {
+    const list = el('ul', 'questions');
+    item.questions.forEach(q => {
+      const row = el('li', q.answered ? 'done' : '');
+      const text = el('span', '', q.title);
+      if (q.answered) text.append(' ', el('small', '', T.question_done));
+      row.append(text);
+      list.append(row);
+    });
+    body.append(list);
+  } else {
+    body.append(el('p', 'meta', fill(T.choose, { labels: item.choices.map(c => c.label).join(' / ') })));
+  }
+  li.append(body);
+  if (item.href) {
+    const link = el('a', 'act', item.state === 'opened' ? T.resume : T.open);
+    // 回答を送ったあとに「一覧に戻る」を出すための目印
+    link.href = `${item.href}#list`;
+    link.dataset.key = item.id;
+    link.setAttribute('aria-label', `${link.textContent}: ${item.title}`);
+    li.append(link);
+  } else {
+    li.append(el('p', 'elsewhere', T.only_there));
+  }
+  return li;
+}
+
+function lostItem(item) {
+  const li = el('li', 'item');
+  const body = el('div');
+  body.append(
+    el('h3', '', item.title),
+    el('p', 'meta', `${place(item)} / ${elapsed(T.ago, item.ended_seconds_ago)}`),
+  );
+  const button = el('button', 'remove', T.remove);
+  button.type = 'button';
+  button.dataset.key = item.id;
+  button.setAttribute('aria-label', `${T.remove}: ${item.title}`);
+  button.addEventListener('click', () => remove(item.id));
+  li.append(body, button);
+  return li;
+}
+
+function doneItem(item) {
+  const li = el('li', `item ${item.state}`);
+  li.append(
+    el('h3', '', item.title),
+    el('p', 'result', `${STATES[item.state]} / ${elapsed(T.ago, item.ended_seconds_ago)}`),
+  );
+  return li;
+}
+
+let shown = '';
+function render(items) {
+  const waiting = items.filter(isWaiting);
+  const lost = items.filter(item => item.state === 'lost');
+  const done = items.filter(item => !isWaiting(item) && item.state !== 'lost');
+  const questions = waiting.reduce((sum, item) => sum + unanswered(item), 0);
+
+  const count = waiting.length ? fill(T.waiting_count, { n: waiting.length }) : T.nothing;
+  setText($('#count'), count);
+  setText($('#unanswered'), !waiting.length ? T.nothing_note
+    : questions ? fill(T.unanswered_count, { n: questions }) : '');
+  document.title = waiting.length ? `(${waiting.length}) aizu` : 'aizu';
+  document.body.classList.toggle('waiting', waiting.length > 0);
+  const icon = waiting.length ? ICONS.waiting : ICONS.clear;
+  if ($('#favicon').getAttribute('href') !== icon) $('#favicon').href = icon;
+
+  // 見た目が変わるときだけ作り直し、押そうとしたボタンが入れ替わるのを減らす
+  const label = (seconds) => seconds === null ? null : elapsed('{t}', seconds);
+  const next = JSON.stringify(items.map(item => ({
+    ...item, waiting_seconds: label(item.waiting_seconds), ended_seconds_ago: label(item.ended_seconds_ago),
+  })));
+  if (next === shown) return;
+  shown = next;
+  const focused = document.activeElement && document.activeElement.dataset.key;
+  $('#waiting').replaceChildren(...waiting.map(waitingItem));
+  $('#lost ul').replaceChildren(...lost.map(lostItem));
+  $('#done ul').replaceChildren(...done.map(doneItem));
+  $('#lost').hidden = !lost.length;
+  $('#done').hidden = !done.length;
+  if (focused) {
+    const target = [...document.querySelectorAll('[data-key]')].find(node => node.dataset.key === focused);
+    if (target) target.focus({ preventScroll: true });
+  }
+}
+
+let updatedAt = new Date();
+let refreshing = false;
+async function refresh() {
+  if (refreshing || document.visibilityState !== 'visible') return;
+  refreshing = true;
+  try {
+    const res = await fetch(`${location.pathname}/items`);
+    if (!res.ok) throw new Error(res.status);
+    render(await res.json());
+    updatedAt = new Date();
+    setText($('#stopped'), '');
+  } catch {
+    const time = updatedAt.toLocaleTimeString(document.documentElement.lang, { hour: '2-digit', minute: '2-digit' });
+    setText($('#stopped'), fill(T.stopped, { time }));
+  }
+  refreshing = false;
+}
+
+async function remove(id) {
+  try {
+    await fetch(`${location.pathname}/remove`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+  } catch { /* 次の更新で、つながらないことを知らせる */ }
+  refresh();
+}
+
+setInterval(refresh, REFRESH_MS);
+document.addEventListener('visibilitychange', refresh);
+// 回答ページから「戻る」で帰ってきたとき、古い表示のままにしない
+addEventListener('pageshow', refresh);
+</script>
+</body>
+</html>

@@ -7,14 +7,16 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use aizu::board;
 use aizu::lang::{self, Lang};
 use aizu::ledger::{self, Entry, NewEntry};
 use aizu::network::Lan;
 use aizu::page::{self, Choice, WaitPage};
 use aizu::question::{self, Question};
+use aizu::server::Server;
 use aizu::t;
 use aizu::trust;
-use aizu::wait::{self, Outcome, Server, Status};
+use aizu::wait::{self, Outcome, Status};
 use anyhow::{Context, Result};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
@@ -115,6 +117,14 @@ fn command(lang: Lang) -> clap::Command {
             list.about("回答を待っているものと、24時間以内に終わったものを一覧にする")
                 .mut_arg("json", |a| a.help("1行の JSON で出す"))
         })
+        .mut_subcommand("board", |board| {
+            board
+                .about("一覧をブラウザで表示する。Ctrl-C で止めるまで動く")
+                .mut_arg("no_open", |a| a.help("ブラウザを自動で開かない"))
+                .mut_arg("no_lan", |a| {
+                    a.help("登録したネットワークでも、この PC にだけ表示する")
+                })
+        })
         .mut_subcommand("show", |show| {
             show.about("一覧の1件を、文書と一緒に表示する")
                 .mut_arg("id", |a| a.help("aizu list に出る ID"))
@@ -161,6 +171,15 @@ enum TopCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Show the list in the browser, until you stop it with Ctrl-C
+    Board {
+        /// Do not open the browser
+        #[arg(long)]
+        no_open: bool,
+        /// Show the list only on this computer, even on a trusted network
+        #[arg(long)]
+        no_lan: bool,
+    },
     /// Show one item from the list, with its document
     Show {
         /// ID shown by `aizu list`
@@ -192,6 +211,7 @@ fn main() -> Result<ExitCode> {
     match cli.command {
         Some(TopCommand::Lan(command)) => return manage_lan(command),
         Some(TopCommand::List { json }) => return print(&ledger::list(json)?),
+        Some(TopCommand::Board { no_open, no_lan }) => return show_board(no_open, no_lan),
         Some(TopCommand::Show { id, json }) => return print(&ledger::show(&id, json)?),
         None => {}
     }
@@ -294,12 +314,12 @@ fn manage_lan(command: LanCommand) -> Result<ExitCode> {
 
 /// 登録したネットワークにいれば LAN にも公開する。人がその場で頼んだわけではないので、
 /// 公開できなくても、手元での回答待ちは続ける
-fn open_trusted_lan(server: &mut Server) {
+fn open_trusted_lan(server: &mut Server, limit: Option<Duration>) {
     let Some(network) = trust::current_trusted() else {
         return;
     };
     let name = network.ssid.clone().unwrap_or_default();
-    match server.open_lan(Lan::trusted(network)) {
+    match server.open_lan(Lan::trusted(network), limit) {
         Ok(()) => {
             eprintln!(
                 "{}",
@@ -316,6 +336,42 @@ fn open_trusted_lan(server: &mut Server) {
                 "Could not open to the LAN: {error:#}"
             )
         ),
+    }
+}
+
+fn print_lan_url(server: &Server) {
+    if let Some(lan_url) = server.lan_url() {
+        eprintln!(
+            "{}",
+            t!(
+                "同じネットワークの端末から: {lan_url}",
+                "From another device on this network: {lan_url}"
+            )
+        );
+        eprintln!(
+            "{}",
+            t!(
+                "注意: 通信は暗号化されません。公共の Wi-Fi では、文書と回答を盗み見られるおそれがあります",
+                "Warning: the connection is not encrypted. On public Wi-Fi, others may be able to see the document and your answer"
+            )
+        );
+    }
+}
+
+fn show_board(no_open: bool, no_lan: bool) -> Result<ExitCode> {
+    let mut server = Server::bind()?;
+    let url = server.url();
+    eprintln!("{}: {url}", t!("一覧を表示しています", "Showing the list"));
+    if !no_lan {
+        open_trusted_lan(&mut server, Some(board::LAN_LIMIT));
+    }
+    print_lan_url(&server);
+    board::start(server)?;
+    if !no_open {
+        open_url(url);
+    }
+    loop {
+        thread::park();
     }
 }
 
@@ -343,28 +399,13 @@ fn wait_for_answer(
     );
     let mut timeout = cli.timeout;
     if let Some(ip) = cli.lan {
-        server.open_lan(Lan::chosen(ip))?;
+        server.open_lan(Lan::chosen(ip), None)?;
         timeout = timeout.or(Some(wait::LAN_DEFAULT_TIMEOUT));
     } else if !cli.no_lan {
         // 登録した場所にいるだけで待つ時間が短くならないよう、上限は付けない
-        open_trusted_lan(&mut server);
+        open_trusted_lan(&mut server, None);
     }
-    if let Some(lan_url) = server.lan_url() {
-        eprintln!(
-            "{}",
-            t!(
-                "同じネットワークの端末から: {lan_url}",
-                "From another device on this network: {lan_url}"
-            )
-        );
-        eprintln!(
-            "{}",
-            t!(
-                "注意: 通信は暗号化されません。公共の Wi-Fi では、文書と回答を盗み見られるおそれがあります",
-                "Warning: the connection is not encrypted. On public Wi-Fi, others may be able to see the document and your answer"
-            )
-        );
-    }
+    print_lan_url(&server);
     let html = page::build_html(
         file_path,
         markdown,
@@ -401,7 +442,8 @@ fn wait_for_answer(
         open_url(server.url());
     }
 
-    let status = server.wait(
+    let status = wait::wait(
+        server,
         html,
         choices.clone(),
         questions.clone(),

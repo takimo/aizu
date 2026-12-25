@@ -23,11 +23,44 @@ pub struct WaitPage<'a> {
     pub nonce: &'a str,
 }
 
-/// 画面の文言
+/// 回答ページの文言
 fn text(lang: Lang) -> Result<serde_json::Value> {
     Ok(serde_json::from_str(match lang {
         Lang::En => include_str!("../templates/text.en.json"),
         Lang::Ja => include_str!("../templates/text.ja.json"),
+    })?)
+}
+
+/// 一覧ページの文言
+fn board_text(lang: Lang) -> Result<serde_json::Value> {
+    Ok(serde_json::from_str(match lang {
+        Lang::En => include_str!("../templates/board.en.json"),
+        Lang::Ja => include_str!("../templates/board.ja.json"),
+    })?)
+}
+
+fn environment() -> Result<Environment<'static>> {
+    let mut env = Environment::new();
+    env.add_template("mark.html", include_str!("../templates/mark.html"))?;
+    env.add_template("aizu", include_str!("../templates/aizu.html"))?;
+    env.add_template("board", include_str!("../templates/board.html"))?;
+    Ok(env)
+}
+
+fn language_code(lang: Lang) -> &'static str {
+    match lang {
+        Lang::En => "en",
+        Lang::Ja => "ja",
+    }
+}
+
+/// 一覧ページの HTML を作る。中身はブラウザが取りに来る
+pub fn build_board(nonce: &str) -> Result<String> {
+    let lang = lang::current();
+    Ok(environment()?.get_template("board")?.render(context! {
+        lang => language_code(lang),
+        t => board_text(lang)?,
+        nonce => nonce,
     })?)
 }
 
@@ -39,10 +72,8 @@ pub fn build_html(
     wait: Option<&WaitPage>,
 ) -> Result<String> {
     let lang = lang::current();
-    let mut env = Environment::new();
-    env.add_template("aizu", include_str!("../templates/aizu.html"))?;
-    let html = env.get_template("aizu")?.render(context! {
-        lang => match lang { Lang::En => "en", Lang::Ja => "ja" },
+    let html = environment()?.get_template("aizu")?.render(context! {
+        lang => language_code(lang),
         t => text(lang)?,
         file_name => file_name(file_path),
         file_path => file_path.to_string_lossy(),
@@ -71,11 +102,15 @@ mod tests {
 
     #[test]
     fn every_text_used_in_the_page_exists_in_both_languages() {
+        check(include_str!("../templates/aizu.html"), text);
+        check(include_str!("../templates/board.html"), board_text);
+    }
+
+    fn check(template: &str, text: fn(Lang) -> Result<serde_json::Value>) {
         let keys = |lang| -> BTreeSet<String> {
             let text = text(lang).unwrap();
             text.as_object().unwrap().keys().cloned().collect()
         };
-        let template = include_str!("../templates/aizu.html");
         let used: BTreeSet<String> = ["{{ t.", "T."]
             .iter()
             .flat_map(|prefix| template.split(prefix).skip(1))

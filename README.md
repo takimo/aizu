@@ -280,6 +280,25 @@ aizu show <ID>          # One item, with its document (--json also works)
 - Only `--wait` is listed. The list is kept in `~/.local/state/aizu/waits/`, readable only by you. It holds titles, choices, progress, file paths and URLs, but not the document or the answers. Items disappear 24 hours after they end.
 - `aizu show` reads the file as it is now. `document_changed` is true if it changed after the page was made.
 
+### Seeing the list in the browser (`aizu board`)
+
+```bash
+aizu board              # Open in the browser. Runs until you press Ctrl-C
+aizu board --no-open    # Only print the URL
+aizu board --no-lan     # Show it only on this computer
+```
+
+What is waiting is shown large at the top, and what has ended small below. The list updates every 3 seconds. "Open" takes you to each page to answer, and "Back to the list" brings you back once you have sent your answer.
+
+On a [trusted network](#opening-to-the-lan-automatically-on-trusted-networks-macos), it also prints a URL for phones and other devices.
+
+- Only the first device to open the URL can use it. aizu stops showing the list on the LAN when the network changes, or 8 hours after it started. You can still see it on this computer
+- The URL changes every time you start it
+- For anything waiting with `--no-lan`, a phone shows the title and questions but cannot open it
+
+> [!WARNING]
+> The list links to every answer page that is open to the LAN, and the connection is not encrypted.
+
 ## License
 
 MIT. aizu also includes these third-party libraries:

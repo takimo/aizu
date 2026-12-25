@@ -16,9 +16,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::page::{self, Choice};
 use crate::question::Question;
+use crate::server;
 use crate::t;
 use crate::trust;
-use crate::wait::{self, Event, Status};
+use crate::wait::{Event, Status};
 
 /// 終わったものを一覧に残す時間
 const RETENTION: Duration = Duration::from_secs(24 * 60 * 60);
@@ -105,7 +106,7 @@ impl Entry {
             }
         }
 
-        let id = wait::random_hex()?[..8].to_string();
+        let id = server::random_hex()?[..8].to_string();
         let lock = private_file()
             .create_new(true)
             .open(lock_path(directory, &id))
@@ -336,6 +337,52 @@ pub fn list(json: bool) -> Result<String> {
     Ok(text)
 }
 
+/// 一覧ページに渡す1件。見ている端末で開ける URL だけを持たせる
+#[derive(Serialize)]
+pub(crate) struct BoardItem {
+    id: String,
+    title: String,
+    state: State,
+    project: String,
+    branch: Option<String>,
+    waiting_seconds: Option<u64>,
+    ended_seconds_ago: Option<u64>,
+    choices: Vec<Choice>,
+    questions: Vec<Asked>,
+    href: Option<String>,
+}
+
+pub(crate) fn board_items(directory: &Path, from_lan: bool) -> Result<Vec<BoardItem>> {
+    let items = read_all(directory)?.into_iter().map(|record| {
+        let item = Item::new(record, None);
+        BoardItem {
+            id: item.id,
+            title: item.title,
+            state: item.state,
+            project: item.project,
+            branch: item.branch,
+            waiting_seconds: item.waiting_seconds,
+            ended_seconds_ago: item.ended_seconds_ago,
+            choices: item.choices,
+            questions: item.questions,
+            href: if from_lan { item.lan_url } else { item.url },
+        }
+    });
+    Ok(items.collect())
+}
+
+/// 終わったものを一覧から外す。待っているものは外せない
+pub(crate) fn remove_ended(directory: &Path, id: &str) -> bool {
+    let ended = read_all(directory).is_ok_and(|records| {
+        let mut ended = records.iter().filter(|record| !record.state.is_waiting());
+        ended.any(|record| record.id == id)
+    });
+    if ended {
+        remove(directory, id);
+    }
+    ended
+}
+
 #[derive(Serialize)]
 struct Detail {
     version: u32,
@@ -471,7 +518,7 @@ fn cannot_write(path: &Path) -> String {
     t!("{path} に書けません", "Could not write to {path}")
 }
 
-fn directory() -> Result<PathBuf> {
+pub(crate) fn directory() -> Result<PathBuf> {
     let base = trust::base_directory("XDG_STATE_HOME", ".local/state").with_context(|| {
         t!(
             "台帳の置き場所が分かりません。HOME を設定してください",
@@ -661,6 +708,20 @@ mod tests {
         write(&path, &record).unwrap();
         assert_eq!(folder.states(), []);
         assert_eq!(fs::read_dir(&folder.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn the_board_gets_only_the_url_its_device_can_open() {
+        let folder = Folder::new("board");
+        let entry = folder.register("/a.md");
+        let href = |from_lan| {
+            let mut items = board_items(&folder.0, from_lan).unwrap();
+            items.remove(0).href
+        };
+        assert_eq!(href(false).unwrap(), "http://127.0.0.1:1/token");
+        assert_eq!(href(true).unwrap(), "http://192.168.0.2:1/token");
+        entry.on_event(Event::LanClosed);
+        assert_eq!(href(true), None);
     }
 
     #[test]
