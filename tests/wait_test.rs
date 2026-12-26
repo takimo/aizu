@@ -698,6 +698,11 @@ fn board_shows_what_is_waiting_and_removes_only_what_ended() {
     let id = listed["id"].as_str().unwrap();
     let item = &items()[0];
     assert_eq!(item["href"], format!("http://{}{}", s.host, s.path));
+    // 依頼された時刻は、端末の時計に頼らず経過で渡す。終わっても並びを保つのに使う
+    assert!(
+        item["started_seconds_ago"].as_u64().is_some_and(|s| s < 60),
+        "{item}"
+    );
     // どの端末で見ていても、開けない URL やファイルの場所は渡さない
     for hidden in ["url", "lan_url", "file"] {
         assert!(item.get(hidden).is_none(), "{hidden}");
@@ -707,6 +712,7 @@ fn board_shows_what_is_waiting_and_removes_only_what_ended() {
 
     stop(s);
     assert_eq!(items()[0]["state"], "lost");
+    assert!(items()[0]["started_seconds_ago"].is_u64());
     assert_eq!(items()[0]["href"], Value::Null);
     assert_status(&remove(id, "http://evil.example"), 403);
     assert_status(&remove(id, &origin), 200);

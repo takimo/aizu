@@ -345,6 +345,8 @@ pub(crate) struct BoardItem {
     state: State,
     project: String,
     branch: Option<String>,
+    /// 依頼された（待ち始めた）のが何秒前か。端末の時計がずれていても並びと時刻を出せるよう、経過で渡す
+    started_seconds_ago: u64,
     waiting_seconds: Option<u64>,
     ended_seconds_ago: Option<u64>,
     choices: Vec<Choice>,
@@ -354,6 +356,8 @@ pub(crate) struct BoardItem {
 
 pub(crate) fn board_items(directory: &Path, from_lan: bool) -> Result<Vec<BoardItem>> {
     let items = read_all(directory)?.into_iter().map(|record| {
+        let started_seconds_ago =
+            millis(SystemTime::now()).saturating_sub(record.started_at) / 1000;
         let item = Item::new(record, None);
         BoardItem {
             id: item.id,
@@ -361,6 +365,7 @@ pub(crate) fn board_items(directory: &Path, from_lan: bool) -> Result<Vec<BoardI
             state: item.state,
             project: item.project,
             branch: item.branch,
+            started_seconds_ago,
             waiting_seconds: item.waiting_seconds,
             ended_seconds_ago: item.ended_seconds_ago,
             choices: item.choices,
