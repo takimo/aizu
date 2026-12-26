@@ -48,7 +48,6 @@
   "side_open": "Expand the list",
   "side_waiting": "{n} waiting",
   "side_nothing": "All done",
-  "side_done": "Ended",
   "side_stopped": "As of {time}.",
   "side_left": "{n} left",
   "side_unsent": "Not sent",

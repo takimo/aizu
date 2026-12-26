@@ -77,7 +77,6 @@ body.waiting:not(.answered) .mark-sound, body.dismissed .mark-sound { opacity: 0
 #side-toggle::before { content: "" / ""; width: 8px; height: 8px; margin-left: 4px; border: solid currentColor; border-width: 0 0 1.5px 1.5px; transform: rotate(45deg); }
 #side :focus-visible { outline: 2px solid var(--shu); outline-offset: -2px; }
 #side ul { list-style: none; }
-#side h2 { padding: 20px 16px 4px; font-size: 12px; font-weight: 400; color: var(--usuzumi); }
 .side-item { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px 12px 8px 13px; border-left: 3px solid transparent; color: inherit; text-decoration: none; }
 a.side-item:hover { background: #eceae5; }
 .side-item[aria-current] { border-left-color: var(--sumi); background: var(--kami); }
@@ -87,8 +86,11 @@ a.side-item:hover { background: #eceae5; }
 .side-sub { display: flex; font-size: 12px; color: var(--usuzumi); white-space: nowrap; }
 .side-sub span:first-child:not(:last-child) { overflow: hidden; text-overflow: ellipsis; }
 .side-sub span:last-child { flex: none; white-space: pre; }
-.side-item.ended .side-title { font-weight: 400; color: var(--usuzumi); }
-{{- item_marks("#side") }}
+.side-item.ended .side-title { font-weight: 400; }
+.side-head-row { display: flex; align-items: baseline; gap: 8px; }
+.side-head-row .side-title { flex: 1; min-width: 0; }
+.side-time { flex: none; font-size: 11px; color: var(--usuzumi); opacity: 0.8; font-variant-numeric: tabular-nums; }
+{{- item_marks("#side", gray_ended=false) }}
 #side-note { padding: 16px 16px 0; font-size: 12px; color: var(--usuzumi); }
 #side-note:empty { display: none; }
 #side.collapsed { width: 60px; }
@@ -96,7 +98,6 @@ a.side-item:hover { background: #eceae5; }
 #side.collapsed #side-toggle::before { margin-left: -4px; transform: rotate(-135deg); }
 #side.collapsed .side-item { justify-content: center; padding: 8px 3px 8px 0; }
 #side.collapsed .side-text, #side.collapsed #side-note { display: none; }
-#side.collapsed h2 { height: 1px; margin: 12px 14px; padding: 0; overflow: hidden; background: var(--kei); color: transparent; }
 @media (max-width: 700px) { #side { display: none; } }
 {%- endif %}
 
@@ -622,8 +623,6 @@ body.answered #send-btn, body.answered #select-hint { display: none; }
       <button type="button" id="side-toggle"></button>
     </div>
     <ul id="side-waiting"></ul>
-    <h2 id="side-ended-heading" hidden>{{ t.side_done }}</h2>
-    <ul id="side-ended"></ul>
     <p id="side-note"></p>
   </nav>
   <template id="side-mark">{{ mark("") }}</template>
@@ -1551,6 +1550,15 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
     return [item.project, left ? T.side_left.replace('{n}', left) : T.side_unsent];
   }
 
+  // 依頼された時刻。今日なら時刻だけ、それより前は日付も添える
+  function sideTime(item) {
+    const at = new Date(Date.now() - item.started_seconds_ago * 1000);
+    const lang = document.documentElement.lang;
+    const time = at.toLocaleTimeString(lang, { hour: '2-digit', minute: '2-digit' });
+    if (at.toDateString() === new Date().toDateString()) return time;
+    return `${at.toLocaleDateString(lang, { month: 'numeric', day: 'numeric' })} ${time}`;
+  }
+
   // 題は人や AI が書いた文字なので、必ず文字として入れる
   function sideRow(item) {
     const current = item.id === sideId;
@@ -1563,6 +1571,12 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
     const title = document.createElement('span');
     title.className = 'side-title';
     title.textContent = item.title;
+    const time = document.createElement('span');
+    time.className = 'side-time';
+    time.textContent = sideTime(item);
+    const headRow = document.createElement('span');
+    headRow.className = 'side-head-row';
+    headRow.append(title, time);
     const sub = document.createElement('span');
     sub.className = 'side-sub';
     const [head, tail] = sideSubtitle(item);
@@ -1571,7 +1585,7 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
       span.textContent = part;
       sub.append(span);
     });
-    text.append(title, sub);
+    text.append(headRow, sub);
     row.append(text);
     row.title = `${item.title}\n${head}${T.side_separator}${tail}`;
     if (current) row.setAttribute('aria-current', 'page');
@@ -1593,20 +1607,22 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
 
   function renderSide() {
     const waiting = sideItems.filter(sideWaiting);
-    const ended = sideItems.filter(item => !sideWaiting(item))
-      .sort((a, b) => a.ended_seconds_ago - b.ended_seconds_ago).slice(0, SIDE_ENDED_MAX);
+    // 終わったものは、新しく終わった順に数件だけ残す
+    const ended = new Set(sideItems.filter(item => !sideWaiting(item))
+      .sort((a, b) => a.ended_seconds_ago - b.ended_seconds_ago).slice(0, SIDE_ENDED_MAX));
+    // 依頼された順に並べ、終わっても動かさない
+    const shown = sideItems.filter(item => sideWaiting(item) || ended.has(item))
+      .sort((a, b) => b.started_seconds_ago - a.started_seconds_ago || a.id.localeCompare(b.id));
     const collapsed = side.classList.contains('collapsed');
     // 見た目が変わるときだけ作り直し、押そうとした行が入れ替わるのを減らす
-    const next = JSON.stringify([collapsed, sideId, [...waiting, ...ended].map(item => [item.id, item.title, item.href, sideSubtitle(item)])]);
+    const next = JSON.stringify([collapsed, sideId, shown.map(item => [item.id, item.title, item.href, sideSubtitle(item), sideTime(item)])]);
     if (next === sideShown) return;
     sideShown = next;
     const count = document.getElementById('side-count');
     count.textContent = collapsed ? waiting.length
       : waiting.length ? T.side_waiting.replace('{n}', waiting.length) : T.side_nothing;
     const focused = side.contains(document.activeElement) && document.activeElement.dataset.key;
-    document.getElementById('side-waiting').replaceChildren(...waiting.map(sideRow));
-    document.getElementById('side-ended').replaceChildren(...ended.map(sideRow));
-    document.getElementById('side-ended-heading').hidden = !ended.length;
+    document.getElementById('side-waiting').replaceChildren(...shown.map(sideRow));
     if (focused) {
       const target = [...side.querySelectorAll('[data-key]')].find(node => node.dataset.key === focused);
       if (target) target.focus({ preventScroll: true });

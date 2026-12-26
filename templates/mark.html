@@ -4,11 +4,13 @@
 {%- macro mark(id) %}<svg{% if id %} id="{{ id }}"{% endif %} class="mark" viewBox="0 0 32 32" aria-hidden="true"><g class="mark-pair"><path fill="var(--sumi)" d="M10 9.5h5.4v18H10z"/><path class="mark-hand" fill="var(--shu)" d="M16.6 9.5H22v18h-5.4z"/></g><path class="mark-sound" fill="none" stroke="var(--shu)" stroke-width="2" d="M16 2.5V7M8.8 4l2.5 3.5M23.2 4l-2.5 3.5"/></svg>{% endmacro %}
 {#- 1件ごとの印。離れていれば（apart）返事がまだで、鳴っていれば返事済み。終わったもの（ended）は灰色に沈める。
     ページ自身の状態で動くロゴの指定に勝てるよう、scope には ID を渡す #}
-{%- macro item_marks(scope) %}
+{%- macro item_marks(scope, gray_ended=true) %}
 {{ scope }} .mark-pair, {{ scope }} .mark-hand { transform: none; }
 {{ scope }} .mark-sound { opacity: 1; }
 {{ scope }} .apart .mark-pair { transform: translateX(-2.8px); }
 {{ scope }} .apart .mark-hand { transform: translateX(1.8px) rotate(20deg); }
 {{ scope }} .apart .mark-sound { opacity: 0; }
+{%- if gray_ended %}
 {{ scope }} .ended .mark { --sumi: #aaa69e; --shu: #aaa69e; }
+{%- endif %}
 {%- endmacro %}
