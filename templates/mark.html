@@ -1,4 +1,14 @@
 {#- 印は拍子木。墨の木が AI、朱の木が人。待っている間は朱の木が離れ、合図のあとは打ち合わさって鳴る #}
 {%- set icon_wait = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2.5 1.5 27 27'%3E%3Crect x='2.5' y='1.5' width='27' height='27' rx='4' fill='%23fff'/%3E%3Cg transform='translate(-2.8)'%3E%3Cpath fill='%231f1e1c' d='M10 9.5h5.4v18H10z'/%3E%3Cpath fill='%23d5341a' d='M16.6 9.5H22v18h-5.4z' transform='translate(1.8) rotate(20 19.6 27)'/%3E%3C/g%3E%3C/svg%3E" %}
 {%- set icon_signal = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='2.5 1.5 27 27'%3E%3Crect x='2.5' y='1.5' width='27' height='27' rx='4' fill='%23fff'/%3E%3Cpath fill='%231f1e1c' d='M10 9.5h5.4v18H10z'/%3E%3Cpath fill='%23d5341a' d='M16.6 9.5H22v18h-5.4z'/%3E%3Cpath fill='none' stroke='%23d5341a' stroke-width='2' d='M16 2.5V7M8.8 4l2.5 3.5M23.2 4l-2.5 3.5'/%3E%3C/svg%3E" %}
-{%- macro mark(id) %}<svg id="{{ id }}" class="mark" viewBox="0 0 32 32" aria-hidden="true"><g class="mark-pair"><path fill="var(--sumi)" d="M10 9.5h5.4v18H10z"/><path class="mark-hand" fill="var(--shu)" d="M16.6 9.5H22v18h-5.4z"/></g><path class="mark-sound" fill="none" stroke="var(--shu)" stroke-width="2" d="M16 2.5V7M8.8 4l2.5 3.5M23.2 4l-2.5 3.5"/></svg>{% endmacro %}
+{%- macro mark(id) %}<svg{% if id %} id="{{ id }}"{% endif %} class="mark" viewBox="0 0 32 32" aria-hidden="true"><g class="mark-pair"><path fill="var(--sumi)" d="M10 9.5h5.4v18H10z"/><path class="mark-hand" fill="var(--shu)" d="M16.6 9.5H22v18h-5.4z"/></g><path class="mark-sound" fill="none" stroke="var(--shu)" stroke-width="2" d="M16 2.5V7M8.8 4l2.5 3.5M23.2 4l-2.5 3.5"/></svg>{% endmacro %}
+{#- 1件ごとの印。離れていれば（apart）返事がまだで、鳴っていれば返事済み。終わったもの（ended）は灰色に沈める。
+    ページ自身の状態で動くロゴの指定に勝てるよう、scope には ID を渡す #}
+{%- macro item_marks(scope) %}
+{{ scope }} .mark-pair, {{ scope }} .mark-hand { transform: none; }
+{{ scope }} .mark-sound { opacity: 1; }
+{{ scope }} .apart .mark-pair { transform: translateX(-2.8px); }
+{{ scope }} .apart .mark-hand { transform: translateX(1.8px) rotate(20deg); }
+{{ scope }} .apart .mark-sound { opacity: 0; }
+{{ scope }} .ended .mark { --sumi: #aaa69e; --shu: #aaa69e; }
+{%- endmacro %}

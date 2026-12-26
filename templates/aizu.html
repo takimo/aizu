@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>aizu — {{ file_name | e }}</title>
-{%- from "mark.html" import mark, icon_wait, icon_signal %}
+{%- from "mark.html" import mark, item_marks, icon_wait, icon_signal %}
 <link rel="icon" id="favicon" type="image/svg+xml" href="{% if wait %}{{ icon_wait }}{% else %}{{ icon_signal }}{% endif %}">
 <style>
 /* 墨は機械、朱は人。朱は人が手を入れたものと、人の操作だけに使う */
@@ -65,6 +65,40 @@ body.waiting:not(.answered) .mark-sound, body.dismissed .mark-sound { opacity: 0
   flex: 1;
   overflow: hidden;
 }
+{%- if wait %}
+
+/* 一覧のサイドパネル。この PC の広い画面でだけ出す。印はロゴと同じで、離れていれば残り、鳴っていれば返事済み */
+#side { width: 248px; flex-shrink: 0; overflow-y: auto; border-right: 1px solid var(--kei); background: var(--ma); padding-bottom: 24px; }
+#side[hidden] { display: none; }
+#side-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 60px; padding: 12px 10px 8px 16px; }
+#side-count { font: 600 17px/1.4 var(--mincho); }
+#side-toggle { display: grid; place-items: center; width: 32px; height: 32px; flex: none; border: none; border-radius: 4px; background: none; color: var(--usuzumi); cursor: pointer; }
+#side-toggle:hover { background: var(--kei); color: var(--sumi); }
+#side-toggle::before { content: "" / ""; width: 8px; height: 8px; margin-left: 4px; border: solid currentColor; border-width: 0 0 1.5px 1.5px; transform: rotate(45deg); }
+#side :focus-visible { outline: 2px solid var(--shu); outline-offset: -2px; }
+#side ul { list-style: none; }
+#side h2 { padding: 20px 16px 4px; font-size: 12px; font-weight: 400; color: var(--usuzumi); }
+.side-item { display: flex; align-items: center; gap: 10px; min-height: 56px; padding: 8px 12px 8px 13px; border-left: 3px solid transparent; color: inherit; text-decoration: none; }
+a.side-item:hover { background: #eceae5; }
+.side-item[aria-current] { border-left-color: var(--sumi); background: var(--kami); }
+.side-item .mark { width: 30px; height: 30px; flex: none; }
+.side-text { flex: 1; min-width: 0; line-height: 1.5; }
+.side-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
+.side-sub { display: flex; font-size: 12px; color: var(--usuzumi); white-space: nowrap; }
+.side-sub span:first-child:not(:last-child) { overflow: hidden; text-overflow: ellipsis; }
+.side-sub span:last-child { flex: none; white-space: pre; }
+.side-item.ended .side-title { font-weight: 400; color: var(--usuzumi); }
+{{- item_marks("#side") }}
+#side-note { padding: 16px 16px 0; font-size: 12px; color: var(--usuzumi); }
+#side-note:empty { display: none; }
+#side.collapsed { width: 60px; }
+#side.collapsed #side-head { flex-direction: column-reverse; padding: 12px 0 8px; }
+#side.collapsed #side-toggle::before { margin-left: -4px; transform: rotate(-135deg); }
+#side.collapsed .side-item { justify-content: center; padding: 8px 3px 8px 0; }
+#side.collapsed .side-text, #side.collapsed #side-note { display: none; }
+#side.collapsed h2 { height: 1px; margin: 12px 14px; padding: 0; overflow: hidden; background: var(--kei); color: transparent; }
+@media (max-width: 900px) { #side { display: none; } }
+{%- endif %}
 
 /* マークダウンビュー */
 #content-pane {
@@ -581,6 +615,35 @@ body.answered #send-btn, body.answered #select-hint { display: none; }
 </div>
 
 <div id="main">
+  {%- if wait %}
+  <nav id="side" aria-label="{{ t.side_label }}" hidden>
+    <div id="side-head">
+      <span id="side-count"></span>
+      <button type="button" id="side-toggle"></button>
+    </div>
+    <ul id="side-waiting"></ul>
+    <h2 id="side-ended-heading" hidden>{{ t.side_done }}</h2>
+    <ul id="side-ended"></ul>
+    <p id="side-note"></p>
+  </nav>
+  <template id="side-mark">{{ mark("") }}</template>
+  <script nonce="{{ wait.nonce }}">
+  // 本文がずれて見えないよう、描く前に開閉を決める
+  function setSideCollapsed(collapsed) {
+    document.getElementById('side').classList.toggle('collapsed', collapsed);
+    const toggle = document.getElementById('side-toggle');
+    toggle.setAttribute('aria-expanded', String(!collapsed));
+    toggle.setAttribute('aria-label', collapsed ? {{ t.side_open | tojson }} : {{ t.side_close | tojson }});
+    toggle.title = toggle.getAttribute('aria-label');
+  }
+  (() => {
+    const saved = document.cookie.match(/(?:^|; )aizu-side=(\w+)/);
+    setSideCollapsed(saved ? saved[1] === 'collapsed' : innerWidth < 1200);
+    // LAN からは一覧を取れない
+    document.getElementById('side').hidden = location.hostname !== '127.0.0.1';
+  })();
+  </script>
+  {%- endif %}
   <div id="content-pane">
     <div id="markdown-body">
       {{ rendered_html | safe }}
@@ -1387,7 +1450,7 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
 
   addEventListener('beforeunload', (e) => {
     // 一覧から開いたときは、戻っても「続ける」で再開できるので確認しない
-    if (location.hash === '#list' && saveDraft()) return;
+    if (sideMoving || (location.hash === '#list' && saveDraft())) return;
     if (!sent && (comments.length || commentEl.value.trim() || answers.some(isDone))) e.preventDefault();
   });
 
@@ -1420,6 +1483,7 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
           back.addEventListener('click', () => history.back());
           statusEl.after(back);
         }
+        finishSide(body.kind === 'dismiss' ? 'dismissed' : 'answered');
         if (body.kind === 'dismiss') {
           document.body.classList.add('dismissed');
           showStatus(T.dismissed, false);
@@ -1453,11 +1517,146 @@ document.querySelectorAll('pre code[class^="language-"]').forEach(el => {
         headers: { 'Content-Type': 'application/json' },
         body,
       });
-      if (res.ok) reported = body;
+      if (res.ok) { reported = body; refreshSide(); }
     } catch { /* 次に変わったときに送り直す */ }
     reporting = false;
     if (reported === body) reportProgress();
   }
+  // --- 一覧のサイドパネル ---
+  const side = document.getElementById('side');
+  const SIDE_ENDED_MAX = 5;
+  const SIDE_STATES = {
+    unopened: T.side_unopened, opened: T.side_opened, answered: T.side_answered,
+    dismissed: T.side_dismissed, timeout: T.side_timeout, lost: T.side_lost,
+  };
+  const sideWaiting = (item) => item.state === 'unopened' || item.state === 'opened';
+  let sideItems = [];
+  let sideShown = '';
+  let sideId = null;
+  let sideMoving = false;
+  let sideRefreshing = false;
+
+  function sideElapsed(seconds) {
+    if (seconds < 60) return T.side_just_now;
+    return seconds < 3600
+      ? T.side_minutes.replace('{n}', Math.floor(seconds / 60))
+      : T.side_hours.replace('{n}', Math.floor(seconds / 3600));
+  }
+
+  // [長ければ省く部分, 必ず見せる部分]
+  function sideSubtitle(item) {
+    if (!sideWaiting(item)) return [SIDE_STATES[item.state], sideElapsed(item.ended_seconds_ago)];
+    const left = item.questions.filter(q => !q.answered).length;
+    if (item.state === 'unopened' || !item.questions.length) return [item.project, SIDE_STATES[item.state]];
+    return [item.project, left ? T.side_left.replace('{n}', left) : T.side_unsent];
+  }
+
+  // 題は人や AI が書いた文字なので、必ず文字として入れる
+  function sideRow(item) {
+    const current = item.id === sideId;
+    const waiting = sideWaiting(item);
+    const row = document.createElement(waiting && !current && item.href ? 'a' : 'div');
+    row.className = `side-item${waiting ? '' : ' ended'}${item.state === 'answered' ? '' : ' apart'}`;
+    row.append(document.getElementById('side-mark').content.cloneNode(true));
+    const text = document.createElement('div');
+    text.className = 'side-text';
+    const title = document.createElement('span');
+    title.className = 'side-title';
+    title.textContent = item.title;
+    const sub = document.createElement('span');
+    sub.className = 'side-sub';
+    const [head, tail] = sideSubtitle(item);
+    [head, T.side_separator + tail].forEach(part => {
+      const span = document.createElement('span');
+      span.textContent = part;
+      sub.append(span);
+    });
+    text.append(title, sub);
+    row.append(text);
+    row.title = `${item.title}\n${head}${T.side_separator}${tail}`;
+    if (current) row.setAttribute('aria-current', 'page');
+    if (row.tagName === 'A') {
+      row.href = item.href;
+      row.dataset.key = item.id;
+      row.setAttribute('aria-label', row.title);
+      row.addEventListener('click', (e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+        // 答えは同じタブに残り、一覧から戻って続けられるので、離れる前の確認を出さない
+        sideMoving = saveDraft();
+        setTimeout(() => { sideMoving = false; }, 1000);
+      });
+    }
+    const li = document.createElement('li');
+    li.append(row);
+    return li;
+  }
+
+  function renderSide() {
+    const waiting = sideItems.filter(sideWaiting);
+    const ended = sideItems.filter(item => !sideWaiting(item))
+      .sort((a, b) => a.ended_seconds_ago - b.ended_seconds_ago).slice(0, SIDE_ENDED_MAX);
+    const collapsed = side.classList.contains('collapsed');
+    // 見た目が変わるときだけ作り直し、押そうとした行が入れ替わるのを減らす
+    const next = JSON.stringify([collapsed, sideId, [...waiting, ...ended].map(item => [item.id, item.title, item.href, sideSubtitle(item)])]);
+    if (next === sideShown) return;
+    sideShown = next;
+    const count = document.getElementById('side-count');
+    count.textContent = collapsed ? waiting.length
+      : waiting.length ? T.side_waiting.replace('{n}', waiting.length) : T.side_nothing;
+    const focused = side.contains(document.activeElement) && document.activeElement.dataset.key;
+    document.getElementById('side-waiting').replaceChildren(...waiting.map(sideRow));
+    document.getElementById('side-ended').replaceChildren(...ended.map(sideRow));
+    document.getElementById('side-ended-heading').hidden = !ended.length;
+    if (focused) {
+      const target = [...side.querySelectorAll('[data-key]')].find(node => node.dataset.key === focused);
+      if (target) target.focus({ preventScroll: true });
+    }
+  }
+
+  function sideStopped() {
+    const time = new Date().toLocaleTimeString(document.documentElement.lang, { hour: '2-digit', minute: '2-digit' });
+    const note = document.getElementById('side-note');
+    if (!note.textContent) note.textContent = T.side_stopped.replace('{time}', time);
+  }
+
+  async function refreshSide() {
+    if (side.hidden || sent || sideRefreshing || document.visibilityState !== 'visible') return;
+    sideRefreshing = true;
+    try {
+      const res = await fetch(`${location.pathname}/items`);
+      if (!res.ok) throw new Error(res.status);
+      const items = await res.json();
+      if (!sent) {
+        sideItems = items;
+        const own = items.find(item => item.href === location.origin + location.pathname);
+        if (own) sideId = own.id;
+        document.getElementById('side-note').textContent = '';
+        renderSide();
+      }
+    } catch { if (!sent) sideStopped(); }
+    sideRefreshing = false;
+  }
+
+  // 送信すると aizu は終了し、もう一覧を取れない。自分の1件だけをここで書き換える
+  function finishSide(state) {
+    if (side.hidden) return;
+    const own = sideItems.find(item => item.id === sideId);
+    if (own) Object.assign(own, { state, href: null, ended_seconds_ago: 0 });
+    renderSide();
+    sideStopped();
+  }
+
+  document.getElementById('side-toggle').addEventListener('click', () => {
+    setSideCollapsed(!side.classList.contains('collapsed'));
+    // 回答ページは1件ごとにポートが違うので、ポートをまたいで残る Cookie に覚える
+    document.cookie = `aizu-side=${side.classList.contains('collapsed') ? 'collapsed' : 'open'}; path=/; max-age=31536000; SameSite=Strict`;
+    renderSide();
+  });
+  document.addEventListener('visibilitychange', refreshSide);
+  addEventListener('pageshow', refreshSide);
+  setInterval(refreshSide, 3000);
+  refreshSide();
+
   document.addEventListener('visibilitychange', reportProgress);
   const questionList = document.getElementById('questions');
   if (questionList) ['click', 'input'].forEach(type => questionList.addEventListener(type, reportProgress));

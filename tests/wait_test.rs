@@ -715,6 +715,26 @@ fn board_shows_what_is_waiting_and_removes_only_what_ended() {
 }
 
 #[test]
+fn answer_page_gets_the_list_only_on_this_computer() {
+    let ledger = Ledger::new("ledger-side");
+    let s = ledger.wait_on(QUESTIONS);
+    ledger.wait_until_listed();
+    let response = s.get(&s.host, &format!("{}/items", s.path));
+    assert_status(&response, 200);
+    let items: Value = serde_json::from_str(body(&response)).unwrap();
+    // ページは、この URL で自分の1件を見分ける
+    assert_eq!(items[0]["href"], format!("http://{}{}", s.host, s.path));
+    stop(s);
+
+    // LAN に渡した1件の URL から、ほかの問いに届かないようにする
+    let mut lan = Session::start(&["--json", "--lan"]);
+    lan.switch_to_lan();
+    assert_status(&lan.get(&lan.host, &lan.path), 200);
+    assert_status(&lan.get(&lan.host, &format!("{}/items", lan.path)), 404);
+    stop(lan);
+}
+
+#[test]
 fn board_needs_its_token() {
     let board = Ledger::new("ledger-board-token").board();
     assert_status(&board.get(&board.host, "/items"), 404);

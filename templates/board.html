@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>aizu</title>
-{%- from "mark.html" import mark, icon_wait, icon_signal %}
+{%- from "mark.html" import mark, item_marks, icon_wait, icon_signal %}
 <link rel="icon" id="favicon" type="image/svg+xml" href="{{ icon_signal }}">
 <style>
 /* 墨は機械、朱は人。朱は人が手を入れたものと、人の操作だけに使う */
@@ -49,7 +49,9 @@ h2 { font: 600 17px/1.5 var(--mincho); }
 #waiting { margin-top: 20px; }
 #waiting li.item { padding: 20px 24px; background: var(--kami); border: 1px solid var(--kei); border-radius: 4px; }
 #waiting li.item + li.item { margin-top: 12px; }
-.item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 20px; align-items: start; }
+.item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 4px 16px; align-items: start; }
+.item .mark { width: 32px; height: 32px; margin: 0; }
+#waiting .mark { width: 52px; height: 52px; margin: -6px 0 0 -8px; }{{ item_marks("#board") }}
 .item h3 { font: 600 17px/1.5 var(--mincho); overflow-wrap: anywhere; }
 .meta { font-size: 13px; color: var(--usuzumi); overflow-wrap: anywhere; }
 .state { display: inline-block; margin-bottom: 6px; padding: 2px 9px; border-radius: 3px; font-size: 13px; font-weight: 600; line-height: 1.6; }
@@ -80,12 +82,11 @@ h2 { font: 600 17px/1.5 var(--mincho); }
 :focus-visible { outline: 2px solid var(--sumi); outline-offset: 2px; }
 .elsewhere { max-width: 13em; font-size: 13px; line-height: 1.6; color: var(--usuzumi); }
 
-#lost .item, #done .item { padding: 12px 0; border-top: 1px solid var(--kei); }
+#lost .item, #done .item { align-items: center; padding: 10px 0; border-top: 1px solid var(--kei); }
 #lost ul, #done ul { margin-top: 10px; border-bottom: 1px solid var(--kei); }
 #lost h3 { font: 600 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
 #done h3 { font: 400 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--usuzumi); }
 #done .result { font-size: 13px; color: var(--usuzumi); text-align: right; }
-#done .answered .result::before { content: "✓ " / ""; color: var(--shu); font-weight: 600; }
 .remove { min-height: 44px; border: none; background: none; padding: 0; color: var(--usuzumi); font: inherit; font-size: 13px; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .remove:hover { color: var(--shu-deep); }
 
@@ -93,15 +94,18 @@ h2 { font: 600 17px/1.5 var(--mincho); }
   main { padding-top: 24px; }
   #count { font-size: 26px; }
   #waiting li.item { padding: 16px; }
-  #waiting .item { grid-template-columns: minmax(0, 1fr); }
+  #waiting .item { grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; }
+  #waiting .mark { width: 44px; height: 44px; }
+  #waiting .act, #waiting .elsewhere { grid-column: 1 / -1; }
   #waiting .act { width: 100%; margin-top: 12px; }
+  #lost .item, #done .item { column-gap: 10px; }
   .elsewhere { max-width: none; margin-top: 8px; }
 }
 </style>
 </head>
 <body>
 <header><h1>{{ mark("header-mark") }}aizu</h1></header>
-<main>
+<main id="board">
   <p id="stopped" role="alert"></p>
   <div id="summary" aria-live="polite">
     <p id="count">{{ t.loading }}</p>
@@ -119,6 +123,7 @@ h2 { font: 600 17px/1.5 var(--mincho); }
     <ul></ul>
   </section>
 </main>
+<template id="item-mark">{{ mark("") }}</template>
 <script nonce="{{ nonce }}">
 const T = {{ t | tojson }};
 const ICONS = { waiting: {{ icon_wait | tojson }}, clear: {{ icon_signal | tojson }} };
@@ -138,6 +143,8 @@ function el(tag, className, text) {
   if (text !== undefined) node.textContent = text;
   return node;
 }
+
+const itemMark = () => $('#item-mark').content.cloneNode(true);
 
 function setText(node, text) {
   if (node.textContent !== text) node.textContent = text;
@@ -160,7 +167,7 @@ function stateLabel(item) {
 }
 
 function waitingItem(item) {
-  const li = el('li', 'item');
+  const li = el('li', 'item apart');
   const body = el('div');
   body.append(
     el('span', `state ${item.state}`, stateLabel(item)),
@@ -180,7 +187,7 @@ function waitingItem(item) {
   } else {
     body.append(el('p', 'meta', fill(T.choose, { labels: item.choices.map(c => c.label).join(' / ') })));
   }
-  li.append(body);
+  li.append(itemMark(), body);
   if (item.href) {
     const link = el('a', 'act', item.state === 'opened' ? T.resume : T.open);
     // 回答を送ったあとに「一覧に戻る」を出すための目印
@@ -195,7 +202,7 @@ function waitingItem(item) {
 }
 
 function lostItem(item) {
-  const li = el('li', 'item');
+  const li = el('li', 'item ended apart');
   const body = el('div');
   body.append(
     el('h3', '', item.title),
@@ -206,13 +213,14 @@ function lostItem(item) {
   button.dataset.key = item.id;
   button.setAttribute('aria-label', `${T.remove}: ${item.title}`);
   button.addEventListener('click', () => remove(item.id));
-  li.append(body, button);
+  li.append(itemMark(), body, button);
   return li;
 }
 
 function doneItem(item) {
-  const li = el('li', `item ${item.state}`);
+  const li = el('li', `item ended${item.state === 'answered' ? '' : ' apart'}`);
   li.append(
+    itemMark(),
     el('h3', '', item.title),
     el('p', 'result', `${STATES[item.state]} / ${elapsed(T.ago, item.ended_seconds_ago)}`),
   );
