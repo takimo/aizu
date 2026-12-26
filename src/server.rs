@@ -56,7 +56,9 @@ impl Server {
     /// LAN の受け口を加える。失敗しても、手元の受け口はそのまま使える
     pub fn open_lan(&mut self, lan: Lan, limit: Option<Duration>) -> Result<()> {
         let ip = lan.ip;
-        let guard = LanGuard::new(ip, limit, move || lan.is_unchanged());
+        let registered = lan.registered;
+        let mut guard = LanGuard::new(ip, limit, move || lan.is_unchanged());
+        guard.registered = registered;
         self.lan = Some(Endpoint::bind(ip, Some(guard))?);
         Ok(())
     }
@@ -67,6 +69,26 @@ impl Server {
 
     pub fn lan_url(&self) -> Option<String> {
         self.lan.as_ref().map(|(_, endpoint)| endpoint.url())
+    }
+
+    /// LAN 側もこの PC で待ち受ける。テストで LAN からの要求を再現するためのもの
+    #[cfg(test)]
+    pub(crate) fn bind_with_local_lan(registered: bool) -> Result<Self> {
+        let mut guard = LanGuard::new(Ipv4Addr::LOCALHOST, None, || true);
+        guard.registered = registered;
+        Ok(Self {
+            local: Endpoint::bind(Ipv4Addr::LOCALHOST, None)?,
+            lan: Some(Endpoint::bind(Ipv4Addr::LOCALHOST, Some(guard))?),
+            nonce: random_hex()?,
+        })
+    }
+
+    /// 登録したネットワークだから LAN に公開しているか
+    pub fn lan_is_registered(&self) -> bool {
+        self.lan
+            .as_ref()
+            .and_then(|(_, endpoint)| endpoint.lan.as_ref())
+            .is_some_and(|guard| guard.registered)
     }
 
     /// CSP で許可する script の目印
@@ -130,6 +152,9 @@ pub(crate) struct Request<'a> {
     route: Option<&'a str>,
     /// LAN の受け口に届いたか
     pub from_lan: bool,
+    /// 登録したネットワークだから開いた LAN の受け口に届いたか。
+    /// ネットワークが変われば受け口ごと閉じるので、届いている間は登録した場所にいる
+    pub from_registered_lan: bool,
     origin: String,
     body_start: Vec<u8>,
     deadline: Instant,
@@ -222,6 +247,8 @@ struct LanGuard {
     expires_at: Option<SystemTime>,
     /// 最後に同じネットワークだと確かめた時刻。スリープ中も進む時計で測る
     confirmed_at: Mutex<Option<SystemTime>>,
+    /// 登録したネットワークだから開いたか
+    registered: bool,
 }
 
 impl LanGuard {
@@ -237,6 +264,7 @@ impl LanGuard {
             same_network: Box::new(same_network),
             expires_at: limit.map(|limit| SystemTime::now() + limit),
             confirmed_at: Mutex::new(None),
+            registered: false,
         }
     }
 
@@ -365,6 +393,7 @@ fn handle(mut stream: TcpStream, endpoint: &Endpoint, shared: &Shared) {
                 head: &head,
                 route,
                 from_lan: endpoint.lan.is_some(),
+                from_registered_lan: endpoint.lan.as_ref().is_some_and(|guard| guard.registered),
                 origin: format!("http://{}", endpoint.host),
                 body_start: rest,
                 deadline,
@@ -605,6 +634,45 @@ mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).ok()?;
         Some(response)
+    }
+
+    /// どの受け口に届いたかを返す
+    struct Where;
+
+    impl Site for Where {
+        fn respond(&self, request: Request) -> std::result::Result<Response, Response> {
+            let place = match (request.from_lan, request.from_registered_lan) {
+                (false, false) => "local",
+                (true, false) => "lan",
+                (true, true) => "registered-lan",
+                (false, true) => "impossible",
+            };
+            Ok(Response::html(place.to_string()))
+        }
+
+        fn lan_closed(&self, _: &str) {}
+    }
+
+    fn body_of(url: &str) -> String {
+        let response = get(url).unwrap();
+        response
+            .split("\r\n\r\n")
+            .nth(1)
+            .unwrap_or_default()
+            .to_string()
+    }
+
+    #[test]
+    fn requests_know_whether_the_lan_was_opened_for_a_registered_network() {
+        for (registered, expected) in [(true, "registered-lan"), (false, "lan")] {
+            let server = Server::bind_with_local_lan(registered).unwrap();
+            assert_eq!(server.lan_is_registered(), registered);
+            let (local, lan) = (server.url(), server.lan_url().unwrap());
+            server.start(Arc::new(Where));
+            assert_eq!(body_of(&local), "local");
+            assert_eq!(body_of(&lan), expected);
+        }
+        assert!(!Server::bind().unwrap().lan_is_registered());
     }
 
     #[test]

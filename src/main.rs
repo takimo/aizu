@@ -413,6 +413,7 @@ fn wait_for_answer(
         Some(&WaitPage {
             choices: &choices,
             nonce: server.nonce(),
+            list_on_lan: server.lan_is_registered(),
         }),
     )?;
 

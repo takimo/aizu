@@ -133,11 +133,12 @@ impl Site for WaitSite {
                     .map_err(|e| Response::text("400 Bad Request", &e.to_string()))?;
                 accept(self, outcome)
             }
-            // サイドパネルの一覧。1件の URL からほかの問いに届かないよう、LAN には返さない
-            ("GET", Some("items")) if !request.from_lan => {
+            // サイドパネルの一覧。LAN には、登録したネットワークだから公開したときだけ返す。
+            // 人がその場で `--lan` で開いた場所では、1件の URL からほかの問いに届かないようにする
+            ("GET", Some("items")) if !request.from_lan || request.from_registered_lan => {
                 let ledger = ledger::directory()
                     .map_err(|e| Response::text("500 Internal Server Error", &format!("{e:#}")))?;
-                board::items(&ledger, false)
+                board::items(&ledger, request.from_lan)
             }
             ("POST", Some("progress")) => record_progress(self, &request.read_json()?),
             _ => Err(server::not_found()),
@@ -494,7 +495,65 @@ pub fn format_text(
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
     use super::*;
+
+    /// (状態コード, 本文)
+    fn get(url: &str, route: &str) -> (u16, String) {
+        let (host, token) = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split_once('/')
+            .unwrap();
+        let mut stream = TcpStream::connect(host).unwrap();
+        write!(
+            stream,
+            "GET /{token}/{route} HTTP/1.1\r\nHost: {host}\r\n\r\n"
+        )
+        .unwrap();
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        let status = response.split(' ').nth(1).unwrap().parse().unwrap();
+        let body = response
+            .split("\r\n\r\n")
+            .nth(1)
+            .unwrap_or_default()
+            .to_string();
+        (status, body)
+    }
+
+    fn start_site(server: Server) {
+        let (tx, _rx) = mpsc::channel();
+        server.start(Arc::new(WaitSite {
+            html: String::new(),
+            choices: Vec::new(),
+            questions: Vec::new(),
+            answered: Mutex::new(false),
+            accepted: tx,
+            on_event: Box::new(|_| {}),
+        }));
+    }
+
+    #[test]
+    fn list_goes_to_the_lan_only_when_opened_for_a_registered_network() {
+        for registered in [true, false] {
+            let server = Server::bind_with_local_lan(registered).unwrap();
+            let (local, lan) = (server.url(), server.lan_url().unwrap());
+            start_site(server);
+            assert_eq!(get(&local, "items").0, 200);
+            let (status, body) = get(&lan, "items");
+            if registered {
+                assert_eq!(status, 200);
+                // LAN から開ける URL だけを渡す。手元用の URL は含めない
+                assert!(!body.contains("127.0.0.1"), "{body}");
+            } else {
+                // `--lan` でその場で開いた LAN からは、ほかの問いに届かない
+                assert_eq!(status, 404);
+            }
+        }
+    }
 
     #[test]
     fn choice_splits_id_and_label() {

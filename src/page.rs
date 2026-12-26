@@ -21,6 +21,8 @@ pub struct WaitPage<'a> {
     pub choices: &'a [Choice],
     /// CSP で許可する script の目印
     pub nonce: &'a str,
+    /// LAN から開いた画面にも一覧を出すか
+    pub list_on_lan: bool,
 }
 
 /// 回答ページの文言
@@ -99,6 +101,21 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn page_shows_the_list_over_the_lan_only_when_told() {
+        let page = |list_on_lan| {
+            let wait = WaitPage {
+                choices: &[],
+                nonce: "n",
+                list_on_lan,
+            };
+            build_html(Path::new("a.md"), "# a", &[], Some(&wait)).unwrap()
+        };
+        let rule = "location.hostname !== '127.0.0.1' && !";
+        assert!(page(true).contains(&format!("{rule}true;")));
+        assert!(page(false).contains(&format!("{rule}false;")));
+    }
 
     #[test]
     fn every_text_used_in_the_page_exists_in_both_languages() {

@@ -292,7 +292,9 @@ What is waiting is shown large at the top, and what has ended small below. The l
 
 The marks are the wooden clappers from the logo. Apart means it is waiting for you, and struck together means you have answered. What has ended is gray.
 
-On this computer, wide `--wait` pages show the same list on the left. Click an item to go to its page. Answers you have not sent stay in the tab. You can collapse the list to just the marks, and the next page you open keeps it that way. Pages opened over the LAN, such as on a phone, do not show it.
+`--wait` pages wider than 700px show the same list on the left. Click an item to go to its page. Answers you have not sent stay in the tab. You can collapse the list to just the marks, and the next page you open keeps it that way.
+
+Pages opened over the LAN, such as on an iPad, show it only when aizu opened to the LAN automatically because the network is trusted. The list then links only to URLs that work over the LAN. Pages opened with `--lan` do not show it.
 
 On a [trusted network](#opening-to-the-lan-automatically-on-trusted-networks-macos), it also prints a URL for phones and other devices.
 

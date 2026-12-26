@@ -21,13 +21,19 @@ pub struct Network {
 pub struct Lan {
     pub ip: Ipv4Addr,
     network: Option<Network>,
+    /// 登録したネットワークだから公開したか。人がその場で `--lan` で選んだときは false
+    pub registered: bool,
 }
 
 impl Lan {
     /// 人が `--lan` で選んだアドレス。VPN のアドレスや macOS 以外では、ネットワークを特定できない
     pub fn chosen(ip: Ipv4Addr) -> Self {
         let network = current().filter(|network| network.ip == ip);
-        Self { ip, network }
+        Self {
+            ip,
+            network,
+            registered: false,
+        }
     }
 
     /// 登録済みだと確かめたネットワーク
@@ -35,6 +41,7 @@ impl Lan {
         Self {
             ip: network.ip,
             network: Some(network),
+            registered: true,
         }
     }
 

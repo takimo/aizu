@@ -97,7 +97,7 @@ a.side-item:hover { background: #eceae5; }
 #side.collapsed .side-item { justify-content: center; padding: 8px 3px 8px 0; }
 #side.collapsed .side-text, #side.collapsed #side-note { display: none; }
 #side.collapsed h2 { height: 1px; margin: 12px 14px; padding: 0; overflow: hidden; background: var(--kei); color: transparent; }
-@media (max-width: 900px) { #side { display: none; } }
+@media (max-width: 700px) { #side { display: none; } }
 {%- endif %}
 
 /* マークダウンビュー */
@@ -639,8 +639,8 @@ body.answered #send-btn, body.answered #select-hint { display: none; }
   (() => {
     const saved = document.cookie.match(/(?:^|; )aizu-side=(\w+)/);
     setSideCollapsed(saved ? saved[1] === 'collapsed' : innerWidth < 1200);
-    // LAN からは一覧を取れない
-    document.getElementById('side').hidden = location.hostname !== '127.0.0.1';
+    // LAN から一覧を取れるのは、登録したネットワークだから公開したときだけ
+    document.getElementById('side').hidden = location.hostname !== '127.0.0.1' && !{{ wait.list_on_lan | tojson }};
   })();
   </script>
   {%- endif %}
